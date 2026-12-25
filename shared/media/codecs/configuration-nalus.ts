@@ -1,6 +1,9 @@
 import { isAnnexB, nalRanges } from './nal-framing.ts';
 export type ConfigurationCodec = 'h264' | 'hevc' | 'vvc';
-export interface NaluRecord { offset: number; size: number; type: number; temporalId: number; layer: number }
+export interface NaluRecord {
+  offset: number; size: number; type: number; temporalId: number; layer: number;
+  slice?: Record<string, number | undefined>;
+}
 /** Sizes include the NAL header. Offsets are relative to the compressed AU,
  * after the length prefix or Annex-B start code. */
 export function readNalus(codec: ConfigurationCodec, description: Uint8Array, bytes: Uint8Array): NaluRecord[] {
@@ -13,6 +16,7 @@ export function readNalus(codec: ConfigurationCodec, description: Uint8Array, by
   });
 }
 export interface ContainerHeader {
+  parameterSets?: import('./coding-features.ts').ParameterSetFeatures[];
   box: 'avcC' | 'hvcC' | 'vvcC' | 'annexb'; byteLength: number; nalus: NaluRecord[];
 }
 /** Configuration NALs remain out of band; offsets are relative to the record,

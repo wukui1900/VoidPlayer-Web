@@ -1,3 +1,5 @@
+import { readCodingFeatures } from '../../media/codecs/coding-features.ts';
+import { sliceInfo } from './ctu.ts';
 import {checkPredictionAbi, copyPredictions, isPredictionProduct} from './predictions.ts';
 import type {PredictionProduct} from './predictions.ts';
 import type {AnalysisPredictions} from './products.ts';
@@ -134,7 +136,12 @@ async function runPictureAttempt(
       const execution = hasExecutionExtension(core);
       if (execution && core._vpa_execution_mode(options.executionMode ?? 0) !== 0)
         throw new AnalysisFailure('internal-error', 'Analysis execution mode rejected');
-      if (!containerHeaders.has(configuration)) containerHeaders.set(configuration, readContainerHeader(input.codec, description));
+      if (!containerHeaders.has(configuration)) {
+        const header = readContainerHeader(input.codec, description);
+        const features = readCodingFeatures(input.codec, description);
+        if (features) header.parameterSets = features.parameterSets;
+        containerHeaders.set(configuration, header);
+      }
       pointer = core._malloc(description.length);
       if (!pointer)
         throw new AnalysisFailure(
@@ -507,7 +514,16 @@ async function runPictureAttempt(
         );
       const bytes = await input.readUnit(packet),
         evidence = inspectPacketPicture(input.codec, description, bytes);
-      if (options.stream || desired.has(packet.au)) nalus.set(packet.au, readNalus(input.codec, description, bytes));
+      if (options.stream || desired.has(packet.au)) {
+        const records = readNalus(input.codec, description, bytes);
+        let count = 0;
+        for (const n of records) {
+          const fields = sliceInfo(input.codec, n, bytes);
+          if (fields) n.slice = fields;
+          if (fields && ++count >= 32) break;
+        }
+        nalus.set(packet.au, records);
+      }
       if (!evidence.singlePicture)
         throw new AnalysisFailure(
           "unsupported-picture-layout",

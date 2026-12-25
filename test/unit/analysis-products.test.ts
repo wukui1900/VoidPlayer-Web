@@ -1,3 +1,4 @@
+import { ctuAt, sliceInfo, parseTrace } from '../../shared/analysis/bitstream/ctu.ts';
 import { validatePredictions, copyPredictions } from '../../shared/analysis/bitstream/predictions.ts';
 import { validateRange, validateStream } from '../../shared/analysis/bitstream/contract.ts';
 import { test } from 'node:test';
@@ -532,4 +533,47 @@ test('Elecard prediction model derives exact intra directions, dual-tree chroma 
   assert.ok(lines.some(s => s.includes('L0[0]→AU 0 (-0.25, 0)')));
   assert.ok(lines.some(s => s.includes('L1[0]→AU 1 (+0.5, -1)')));
   assert.ok(lines.some(s => s === 'Merge #2'));
+});
+
+test('CTU addresses use the coded stride and QP is area-weighted, including clipped edges', () => {
+  const frame = result();
+  frame.width = 20;
+  frame.height = 20;
+  frame.blocks = [
+    { x: 0, y: 16, width: 4, height: 4, mode: 'skip', qp: 20, bits: 0 },
+    { x: 4, y: 16, width: 12, height: 4, mode: 'inter', qp: 24, bits: 16 },
+    { x: 16, y: 16, width: 4, height: 4, mode: 'intra', qp: null },
+  ];
+  assert.deepEqual(ctuAt(frame, 16, 8, 19), {
+    address: 2, col: 0, row: 1, size: 16, count: 2, intra: 0, inter: 1, skip: 1, meanQP: 23, estimatedBits: 16,
+  });
+  const last = ctuAt(frame, 16, 16, 16);
+  assert.equal(last.address, 3);
+  assert.equal(last.meanQP, null);
+  assert.equal(last.estimatedBits, null);
+});
+
+test('HEVC slice prefixes survive binary transport and SAO imports reject mismatches and invalid merges', async () => {
+  const frame = result();
+  frame.codec = 'hevc';
+  frame.blockDepth = 'hevc-cu';
+  frame.blocks[0].depth = 0;
+  const n = { offset: 0, type: 19, size: 3, layer: 0, temporalId: 0 };
+  const slice = sliceInfo('hevc', n, Uint8Array.of(38, 1, 0xa0));
+  assert.equal(slice?.first_slice_segment_in_pic_flag, 1);
+  assert.equal(slice?.slice_pic_parameter_set_id, 0);
+  assert.equal(slice?.no_output_of_prior_pics_flag, 0);
+  assert.equal(sliceInfo('hevc', n, Uint8Array.of(38, 1)), undefined);
+  frame.nalus = [{ ...n, slice }];
+  const decoded = legacyOf(await decodeProduct(await encodeProduct(packLegacy(frame))) as ReturnType<typeof packLegacy>);
+  const cell = [0, 2, 3, 1, 2, -3, -4, ...Array(12).fill(0)];
+  const trace = { schema: 'hevc-ctu-1', source: 'test', au: 3, poc: 1, width: 16, height: 16, size: 16,
+    prefixHash: slice?.prefixHash, cells: [cell], syntax: [] };
+  assert.deepEqual(parseTrace(JSON.stringify(trace), decoded).cells[0], cell);
+  for (const invalid of [{ au: 1 }, { prefixHash: -1 }, { cells: [] }, { size: 0 }, { cells: [[1, ...cell.slice(1)]] }])
+    assert.throws(() => parseTrace(JSON.stringify({ ...trace, ...invalid }), decoded));
+  const merged = { ...trace, width: 32, cells: [cell, [1, ...cell.slice(1)]] };
+  assert.equal(parseTrace(JSON.stringify(merged), { ...frame, width: 32 }).cells[1][0], 1);
+  merged.cells[1][3]++;
+  assert.throws(() => parseTrace(JSON.stringify(merged), { ...frame, width: 32 }));
 });

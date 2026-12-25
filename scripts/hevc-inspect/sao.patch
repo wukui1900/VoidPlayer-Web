@@ -1,0 +1,56 @@
+diff --git a/libde265/slice.cc b/libde265/slice.cc
+index 3a8a8de..15e9c1c 100644
+--- a/libde265/slice.cc
++++ b/libde265/slice.cc
+@@ -2704,10 +2704,11 @@ bool advanceCtbAddr(thread_context* tctx)
+
+     return setCtbAddrFromTS(tctx);
+ }
+
+
++static int vpMerge; // single threaded trace only
+ void read_sao(thread_context* tctx, int xCtb,int yCtb,
+               int CtbAddrInSliceSeg)
+ {
+   slice_segment_header* shdr = tctx->shdr;
+   de265_image* img = tctx->img;
+@@ -2834,10 +2835,11 @@ void read_sao(thread_context* tctx, int xCtb,int yCtb,
+
+     img->set_sao_info(xCtb,yCtb,  &saoinfo);
+   }
+
+
++  vpMerge = sao_merge_left_flag ? 1 : sao_merge_up_flag ? 2 : 0;
+   if (sao_merge_left_flag) {
+     img->set_sao_info(xCtb,yCtb,  img->get_sao_info(xCtb-1,yCtb));
+   }
+
+   if (sao_merge_up_flag) {
+@@ -2870,10 +2872,27 @@ void read_coding_tree_unit(thread_context* tctx)
+   if (shdr->slice_sao_luma_flag || shdr->slice_sao_chroma_flag)
+     {
+       read_sao(tctx, xCtb,yCtb, CtbAddrInSliceSeg);
+     }
+
++  static int au = -1;
++  static const int selected = getenv("VP_AU") ? atoi(getenv("VP_AU")) : -1;
++  if (!xCtb && !yCtb) ++au;
++  if (au == selected) {
++    const sao_info off = {};
++    const bool enabled = shdr->slice_sao_luma_flag || shdr->slice_sao_chroma_flag;
++    const sao_info* info = enabled ? img->get_sao_info(xCtb,yCtb) : &off;
++    printf("CTU %d %d %d %d %d %d %d", img->PicOrderCntVal, sps.pic_width_in_luma_samples,
++           sps.pic_height_in_luma_samples, 1 << sps.Log2CtbSizeY, xCtb, yCtb, enabled ? vpMerge : 0);
++    for (int c = 0; c < 3; ++c) {
++      int type = (info->SaoTypeIdx >> (2*c)) & 3;
++      printf(" %d %d", type, type == 1 ? info->sao_band_position[c] : (info->SaoEoClass >> (2*c)) & 3);
++      for (int i = 0; i < 4; ++i) printf(" %d", info->saoOffsetVal[c][i]);
++    }
++    puts("");
++  }
++
+   read_coding_quadtree(tctx, xCtbPixels, yCtbPixels, sps.Log2CtbSizeY, 0);
+ }
+
+
+ LIBDE265_INLINE static int luma_pos_to_ctbAddrRS(const seq_parameter_set* sps, int x,int y)
