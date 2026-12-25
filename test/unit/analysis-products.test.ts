@@ -1,3 +1,4 @@
+import { vvcDetail, type VvcBlock } from '../../shared/analysis/bitstream/vvc-blocks.ts';
 import { ctuAt, sliceInfo, parseTrace } from '../../shared/analysis/bitstream/ctu.ts';
 import { validatePredictions, copyPredictions } from '../../shared/analysis/bitstream/predictions.ts';
 import { validateRange, validateStream } from '../../shared/analysis/bitstream/contract.ts';
@@ -576,4 +577,45 @@ test('HEVC slice prefixes survive binary transport and SAO imports reject mismat
   assert.equal(parseTrace(JSON.stringify(merged), { ...frame, width: 32 }).cells[1][0], 1);
   merged.cells[1][3]++;
   assert.throws(() => parseTrace(JSON.stringify(merged), { ...frame, width: 32 }));
+});
+
+test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confusing POC and AU', () => {
+  const frame = result();
+  frame.codec = 'vvc';
+  frame.width = frame.height = 32;
+  const n = { offset: 0, type: 1, size: 3, temporalId: 1, layer: 0 };
+  const slice = sliceInfo('vvc', n, Uint8Array.of(0, 10, 128));
+  assert.equal(slice?.sh_picture_header_in_slice_header_flag, 1);
+  frame.nalus = [{ ...n, slice }];
+  frame.blocks = [0, 16].map(x => ({ x, y: 0, width: 16, height: 32, mode: 'inter', depth: 0, qp: 23 }));
+  const blocks: VvcBlock[] = [0, 16].map(x => [x, 0, 16, 32, 23, 0, 0, 0, 1, 2, -1, 0, 0, 0, '3',
+    [[x, 0, 16, 16, 1, 0], [x, 16, 16, 16, 0, 0]],
+    [[16, 0, 11, -1, 3, -1, 0, 0, 0], [16, 1, 9, -8, 0, 0, 15, 2, -7]]]);
+  const trace = { schema: 'vvc-ctu-1', source: 'test', au: 3, poc: 12, width: 32, height: 32, size: 32,
+    prefixHash: slice?.prefixHash, cells: [Array(19).fill(0)], syntax: [], blocks, alf: [[1, 0, 1, 14]] };
+  const parsed = parseTrace(JSON.stringify(trace), frame);
+  assert.equal(parsed.schema, 'vvc-ctu-1');
+  const above = vvcDetail(blocks[0], { x: 15.9, y: 15.9 });
+  assert.equal(above?.split, 'CTU → BT-V');
+  assert.equal(above?.tu.cbf, 1);
+  assert.equal(above?.motion?.l0?.dx, -1/16);
+  assert.equal(above?.motion?.l1, null);
+  const below = vvcDetail(blocks[0], { x: 0, y: 16 });
+  assert.equal(below?.tu.cbf, 0);
+  assert.deepEqual(below?.motion?.l1, { index: 0, poc: 15, dx: 2/16, dy: -7/16 });
+  assert.equal(vvcDetail(blocks[0], { x: 16, y: 16 }), undefined);
+  for (const mutate of [
+    (b: VvcBlock) => b[14] = '2',
+    (b: VvcBlock) => b[15][1][1] = 15,
+    (b: VvcBlock) => b[16][0][0]--,
+    (b: VvcBlock) => b[16][0][1] = 16,
+    (b: VvcBlock) => b[4]++,
+    (b: VvcBlock) => b[0] = 16,
+  ]) {
+    const invalid = structuredClone(trace);
+    mutate(invalid.blocks[0]);
+    assert.throws(() => parseTrace(JSON.stringify(invalid), frame));
+  }
+  assert.throws(() => parseTrace(JSON.stringify({ ...trace, alf: [] }), frame));
+  assert.throws(() => parseTrace(JSON.stringify({ ...trace, schema: 'hevc-ctu-1' }), frame));
 });

@@ -1,3 +1,4 @@
+import { validateVvc, type VvcData } from './vvc-blocks.ts';
 import type { ReadonlyAnalysisResult } from './contract.ts';
 import { nalPayload } from '../../media/codecs/parameter-bits.ts';
 import type { NaluRecord } from '../../media/codecs/configuration-nalus.ts';
@@ -9,12 +10,12 @@ export function sliceInfo(codec: ReadonlyAnalysisResult['codec'], n: NaluRecord,
   try {
     if (codec === 'h264' && [1, 5].includes(n.type))
       return { first_mb_in_slice: b.ue(), slice_type: b.ue(9), pic_parameter_set_id: b.ue(255) };
-    if (codec === 'vvc' && n.type <= 11) return { sh_picture_header_in_slice_header_flag: b.read(1) };
+    let hash = 2166136261;
+    for (const byte of prefix) hash = Math.imul(hash ^ byte, 16777619);
+    if (codec === 'vvc' && n.type <= 11) return { sh_picture_header_in_slice_header_flag: b.read(1), prefixHash: hash >>> 0 };
     if (codec !== 'hevc' || n.type > 31) return;
     const first = b.read(1);
     const noOutput = n.type >= 16 && n.type <= 23 ? b.read(1) : undefined;
-    let hash = 2166136261;
-    for (const byte of prefix) hash = Math.imul(hash ^ byte, 16777619);
     return { first_slice_segment_in_pic_flag: first, no_output_of_prior_pics_flag: noOutput,
       slice_pic_parameter_set_id: b.ue(63), prefixHash: hash >>> 0 };
   } catch { return; }
@@ -40,8 +41,7 @@ export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y:
     estimatedBits: known ? bits : null };
 }
 
-export interface SaoTrace {
-  schema: 'hevc-ctu-1';
+export type SaoTrace = ({ schema: 'hevc-ctu-1' } | ({ schema: 'vvc-ctu-1' } & VvcData)) & {
   source: string;
   au: number;
   poc: number;
@@ -55,12 +55,13 @@ export interface SaoTrace {
 
 export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrace {
   const trace: SaoTrace = JSON.parse(text);
-  const hash = frame.nalus?.find(n => n.type <= 31)?.slice?.prefixHash;
-  if (frame.codec !== 'hevc' || trace?.schema !== 'hevc-ctu-1' || typeof trace.source !== 'string' ||
+  const vvc = frame.codec === 'vvc';
+  const hash = frame.nalus?.find(n => n.type <= (vvc ? 11 : 31))?.slice?.prefixHash;
+  if ((!vvc && frame.codec !== 'hevc') || trace?.schema !== (vvc ? 'vvc-ctu-1' : 'hevc-ctu-1') || typeof trace.source !== 'string' ||
       trace.au !== frame.picture.au || trace.width !== frame.width || trace.height !== frame.height ||
       hash === undefined || trace.prefixHash !== hash || !Number.isSafeInteger(trace.poc) ||
       (frame.references?.state === 'ready' && trace.poc !== frame.references.poc) ||
-      ![16, 32, 64].includes(trace.size)) throw Error('AU');
+      !(vvc ? [32, 64, 128] : [16, 32, 64]).includes(trace.size)) throw Error('AU');
   const cols = Math.ceil(frame.width / trace.size);
   if (!Array.isArray(trace.cells) || trace.cells.length !== cols * Math.ceil(frame.height / trace.size)) throw Error('CTU');
   for (const [i, cell] of trace.cells.entries()) {
@@ -78,5 +79,6 @@ export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrac
   if (!Array.isArray(trace.syntax) || trace.syntax.length > 512 || trace.syntax.some(s =>
     typeof s.title !== 'string' || !Number.isSafeInteger(s.packet) || !Array.isArray(s.fields) ||
     s.fields.some(v => typeof v !== 'string'))) throw Error('Syntax');
+  if (trace.schema === 'vvc-ctu-1') validateVvc(trace, frame, trace.size, trace.cells.length);
   return trace;
 }

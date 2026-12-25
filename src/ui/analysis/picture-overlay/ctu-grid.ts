@@ -18,6 +18,7 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
   ctx.lineWidth = 1.5;
+  if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only);
   let id = 0;
   for (let y = 0; y < height; y += size) for (let x = 0; x < width; x += size) {
     const address = id++;
@@ -26,14 +27,18 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
     const left = Math.min(a.x, b.x), top = Math.min(a.y, b.y);
     const w = Math.abs(a.x-b.x), h = Math.abs(a.y-b.y);
     const cell = trace?.cells[address];
-    if (cell && plane) {
+    if (trace?.schema === 'vvc-ctu-1' && plane === 8) {
+      ctx.fillStyle = trace.alf[address][0] ? '#168984' : '#334155';
+      ctx.fillRect(left, top, w, h);
+    }
+    if (cell && plane && plane <= 3) {
       ctx.fillStyle = colors[component(cell, 1 + 6 * (plane-1))];
       ctx.fillRect(left, top, w, h);
     }
     if (!grid) continue;
     ctx.strokeStyle = '#ecfaff';
     ctx.strokeRect(left, top, w, h);
-    const label = String(address) + (cell && plane ? ['', '←', '↑'][cell[0]] : '');
+    const label = String(address) + (cell && plane && plane <= 3 ? ['', '←', '↑'][cell[0]] : '');
     if (w > label.length * 9 + 6 && h > 19) {
       ctx.strokeStyle = '#131920';
       ctx.fillStyle = '#fff';
@@ -42,4 +47,55 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
     }
   }
   ctx.restore();
+}
+
+export const vvcLayers = ['TU · Y', 'MV L0', 'MV L1', 'MTT', 'ALF Y'];
+export const depthColors = ['#304567', '#276987', '#168984', '#d4973e', '#c6604e', '#a04273'];
+type Project = (x: number, y: number) => { x: number; y: number };
+
+function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schema: 'vvc-ctu-1' }>,
+  plane: number, project: Project, only?: number) {
+  const cols = Math.ceil(trace.width/trace.size);
+  const rect = (x: number, y: number, w: number, h: number) => {
+    const a = project(x, y), b = project(x+w, y+h);
+    return [a.x, a.y, b.x-a.x, b.y-a.y] as const;
+  };
+  ctx.lineWidth = 1.5;
+  for (const [x, y, w, h, , qt, , , , , , , , , path, tus, runs] of trace.blocks) {
+    if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
+    if (plane === 4) {
+      for (const [tx, ty, tw, th, cbf] of tus) {
+        ctx.strokeStyle = cbf & 1 ? '#ffdf78' : '#9acff9';
+        ctx.strokeRect(...rect(tx, ty, tw, th));
+      }
+    } else if (plane === 7) {
+      ctx.fillStyle = depthColors[Math.min(path.length-qt, depthColors.length-1)];
+      ctx.fillRect(...rect(x, y, w, h));
+      ctx.strokeStyle = '#132238';
+      ctx.strokeRect(...rect(x, y, w, h));
+    } else if (plane === 5 || plane === 6) {
+      const k = plane === 5 ? 1 : 5;
+      ctx.strokeStyle = k === 1 ? '#57ffff' : '#ff93de';
+      let start = 0;
+      for (const run of runs) {
+        const index = start + Math.floor((run[0]-1)/2);
+        start += run[0];
+        if (run[k] < 0) continue;
+        // Uniform CUs get one centered arrow. Otherwise sample the middle 4×4 cell of each run.
+        const cx = x + (runs.length === 1 ? w/2 : (index % (w/4))*4 + 2);
+        const cy = y + (runs.length === 1 ? h/2 : Math.floor(index/(w/4))*4 + 2);
+        const a = project(cx, cy), b = project(cx + run[k+2]/16, cy + run[k+3]/16);
+        const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
+        if (!len) continue;
+        const s = Math.min(.4, 5/len);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(b.x-s*(dx+dy), b.y-s*(dy-dx));
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x-s*(dx-dy), b.y-s*(dy+dx));
+        ctx.stroke();
+      }
+    }
+  }
 }

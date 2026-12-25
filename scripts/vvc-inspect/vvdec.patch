@@ -1,0 +1,82 @@
+diff --git a/source/Lib/CommonLib/CodingStructure.h b/source/Lib/CommonLib/CodingStructure.h
+index 8348d9a..5312732 100644
+--- a/source/Lib/CommonLib/CodingStructure.h
++++ b/source/Lib/CommonLib/CodingStructure.h
+@@ -85,6 +85,7 @@ struct CtuAlfData
+ struct CtuData
+ {
+   SAOBlkParam           saoParam;
++  int                   vpMerge;
+   CtuAlfData            alfParam;
+   const Slice*          slice;
+   const PPS*            pps;
+diff --git a/source/Lib/CommonLib/Unit.h b/source/Lib/CommonLib/Unit.h
+index 3132570..806af9c 100644
+--- a/source/Lib/CommonLib/Unit.h
++++ b/source/Lib/CommonLib/Unit.h
+@@ -336,6 +336,7 @@ struct CodingUnit : public UnitArea
+   int8_t            intraDir [MAX_NUM_CHANNEL_TYPE];
+
+   SplitSeries       splitSeries;
++  uint64_t          vpSplits;
+
+   uint8_t           geoSplitDir;
+   uint8_t           mmvdIdx;
+diff --git a/source/Lib/CommonLib/UnitPartitioner.cpp b/source/Lib/CommonLib/UnitPartitioner.cpp
+index 2baafce..c760381 100644
+--- a/source/Lib/CommonLib/UnitPartitioner.cpp
++++ b/source/Lib/CommonLib/UnitPartitioner.cpp
+@@ -110,6 +110,13 @@ void Partitioner::setCUData( CodingUnit& cu )
+   cu.depth       = currDepth;
+   cu.qtDepth     = currQtDepth;
+   cu.splitSeries = getSplitSeries();
++  cu.vpSplits = 0;
++  unsigned shift = 0;
++  for (const auto& part : m_partStack) {
++    if (part.split == CTU_LEVEL) continue;
++    if (shift < 60) cu.vpSplits |= uint64_t(part.split) << shift;
++    shift += 4;
++  }
+ }
+
+ static void setNeighborCu( PartLevel& level, Partitioner& p, const CodingStructure& cs )
+diff --git a/source/Lib/DecoderLib/CABACReader.cpp b/source/Lib/DecoderLib/CABACReader.cpp
+index 735632d..2620ebc 100644
+--- a/source/Lib/DecoderLib/CABACReader.cpp
++++ b/source/Lib/DecoderLib/CABACReader.cpp
+@@ -250,6 +250,7 @@ void CABACReader::sao( CodingStructure& cs, unsigned ctuRsAddr )
+ {
+
+   SAOBlkParam&      sao_ctu_pars            = cs.getCtuData( ctuRsAddr ).saoParam;
++  cs.getCtuData(ctuRsAddr).vpMerge = 0;
+   sao_ctu_pars[ COMPONENT_Y  ].modeIdc      = SAO_MODE_OFF;
+   sao_ctu_pars[ COMPONENT_Cb ].modeIdc      = SAO_MODE_OFF;
+   sao_ctu_pars[ COMPONENT_Cr ].modeIdc      = SAO_MODE_OFF;
+@@ -284,6 +285,7 @@ void CABACReader::sao( CodingStructure& cs, unsigned ctuRsAddr )
+     // sao_merge_above_flag
+     sao_merge_type  += int( m_BinDecoder.decodeBin( Ctx::SaoMergeFlag() ) ) << 1;
+   }
++  cs.getCtuData(ctuRsAddr).vpMerge = sao_merge_type + 1;
+   if( sao_merge_type >= 0 )
+   {
+     if( slice_sao_luma_flag || slice_sao_chroma_flag )
+diff --git a/source/Lib/DecoderLib/DecLibRecon.cpp b/source/Lib/DecoderLib/DecLibRecon.cpp
+index ac030f8..bf33a8c 100644
+--- a/source/Lib/DecoderLib/DecLibRecon.cpp
++++ b/source/Lib/DecoderLib/DecLibRecon.cpp
+@@ -61,6 +61,7 @@ POSSIBILITY OF SUCH DAMAGE.
+
+ namespace vvdec
+ {
++#include "trace.inc"
+
+ #ifdef TRACE_ENABLE_ITT
+ extern __itt_domain*              itt_domain_dec;
+@@ -632,6 +633,7 @@ void DecLibRecon::decompressPicture( Picture* pcPic )
+         param->decLib->swapBufs( cs );
+       }
+
++      vpTrace(param->pic);
+       cs.deallocTempInternals();
+
+ #ifdef TRACE_ENABLE_ITT
