@@ -283,3 +283,25 @@ MP4/FLV 可视窗口流在输入侧采用未确认读取预算：读取信息/�
 查询从已验证的参考锚点启动完整解码，只为指定 AU 和记录族保留明细。适用范围为准入的逐行 4:2:0 8/10 位画面。合法的零条记录表示该画面没有该类预测；不支持的布局、帧身份不确定和预算超限各自返回原因。每个产品至多 2 MiB，且与基础块共用 32 MiB 原生保留预算，取消或关闭会释放资源。
 
 页面工具返回 `picture`、`buildId`、`encoding`、`recordCount`、`payloadBase64` 等字段。HTTP 返回 VAP1 带校验的二进制，`intra-le16-v1` 和 `inter-le32-v1` 使用小端编码。两类产品均带基础帧元数据，其中 `capabilities.motion` 描述基础亮度块；HEVC PU 的运动信息在 `prediction-inter` 的 `l0/l1`。`validatedBlockCount` 计基础亮度块；预测记录数取载荷长度除以记录宽度。原生导出、数值布局和独立参考对照见[读取器](../shared/analysis/bitstream/predictions.ts)及[夹具说明](fixtures/bitstream-prediction-probe.md#发布候选的独立对照)。
+
+## 块检查器和 HEVC SAO
+
+暂停后打开「分析遮罩」，启用选中轨道，等待精确分析结束，点击「块检查器 · CTU / PU / SAO」。也可以在已开启遮罩的画面上按住 Shift 单击目标块。检查器使用编码坐标，包含可能被播放器裁剪掉的边缘。点击地图选择 CU，按 + 放大所在 CTU，按 − 返回整帧。选择「叠加到画面」把当前网格或 SAO 层投影到这张画面，再次打开可清除。关闭该轨遮罩会释放叠加设置。
+
+- AU 从 0 开始，按解码顺序排列。CTU 地址按光栅顺序计算，区别于 Tile 扫描顺序。CTU 的 QP 按有效块面积加权，bits 是估计值。CTU 尺寸不唯一时不推测。AVC 显示宏块。
+- 黄框标记选中块。白箭头表示亮度预测方向，θ 从画面右方起算，向下为正 90°，使用当前模型的方向向量。非角度模式不显示角度。HEVC 的 L0 为青色，L1 为粉色，向量单位是亮度像素。零矢量只显示数值。VVC 可见运动模型，当前核心没有导出逐块 MV。AVC 不提供帧间 PU。
+- 右栏可展开 SPS、PPS 和逐 NAL 记录。产品 schema 6 附带配置中的参数集摘要和最多 32 个 Slice 的头部起始字段。AVC 提供首宏块、类型和 PPS ID，HEVC 提供首段标志、适用时的 IRAP 标志和 PPS ID，VVC 提供图像头是否内嵌的标志。配置快照无法反映所有带内变化。
+- JSON ↓ 导出选中位置、预测记录、参数集及已导入的完整采集数据。SAO JSON ↑ 只接受下方工具输出的单帧文件。网页在本地读取，文件上限 8 MiB。
+
+### 采集 HEVC 详细语法与 SAO
+
+在开发仓库根目录运行。需要 Git、CMake、C++ 编译器、Python 3，以及带 trace_headers 和 hevc_mp4toannexb 的 FFmpeg。首次执行构建脚本会下载固定版本 libde265，校验 Git 提交并在临时目录应用只读采集补丁，生成本机工具 .run/dec265-sao。该程序仅供开发分析，使用单线程，不随前端分发。
+
+```sh
+bash scripts/hevc-inspect/build.sh
+python3 scripts/hevc-inspect/export.py sample.mp4 1 > trace.json
+```
+
+将 sample.mp4 替换为同一片源，1 替换为检查器标题内的 AU。脚本按首条视频轨从头解码至目标 AU，要求每个包一张 HEVC 图像。长视频需要相应的临时磁盘空间和解码时间。导入 trace.json 后选择 SAO Y、Cb 或 Cr。展开详细语法时每行开头是 FFmpeg trace_headers 的位偏移和长度，不能直接作为原文件字节地址。
+
+色块表示 Off、BO 或四种 EO。BO 的 @ 表示起始频带。Δ 为四个实际偏移，EO 按类别 1 至 4 列出，类别 0 恒为零。箭头表示从左或上合并，显示已解析的参数。参数层无法直接表示滤波造成的像素差分。导入检查编码尺寸、AU、可用的 POC、首 VCL 前缀校验值及 CTU 覆盖和合并关系。前缀只用于防止误选，不能认证文件来源。请只分析可信媒体与采集文件。

@@ -1,3 +1,4 @@
+import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
 import type { Slot } from '../../shared/review/model.ts';
@@ -38,6 +39,7 @@ type InterRequest = { key: string; controller: AbortController; pending: Promise
 type IntraRequest = { key: string; controller: AbortController; pending: Promise<IntraFrame>; frame?: IntraFrame; failed?: boolean; reason?: string };
 type Entry = {
   sourceId: string;
+  ctu?: { key: string; layer: import('./analysis/picture-overlay/ctu-grid.ts').CtuLayer };
   overlay?: import('./analysis/picture-overlay/controller.ts').ReturnOverlay;
   loading?: Promise<void>;
   request?: AbortController;
@@ -116,6 +118,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       </div></div></div>
     </div>
     <div class="bitstream-fold-section">
+      <button id="bitstream-ctu" type="button" class="bitstream-fold"></button>
       <button id="bitstream-inspect-frame" type="button" class="bitstream-fold" aria-controls="bitstream-frame-region" aria-expanded="false">
         <span></span>${icon('down')}</button>
       <div id="bitstream-frame-region" class="bitstream-fold-region" inert><div class="bitstream-fold-clip"><div id="bitstream-frame-inspector"></div></div></div>
@@ -138,6 +141,37 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     const req = entries.get(slot)?.intra;
     return req?.frame && req.key === interKey(frame) ? req.frame : undefined;
   });
+  const inspectButton = $<HTMLButtonElement>('bitstream-ctu');
+  let inspection: ReturnType<typeof inspectCtu> | undefined;
+  let inspecting: { slot: Slot; key: string } | undefined;
+  function inspect(slot: Slot, point = { x: 0, y: 0 }) {
+    const frame = cached(slot), track = lastState.tracks.find(item => item.slot === slot);
+    if (!track || !entries.get(slot)?.enabled || frame?.confidence !== 'exact' || lastState.playing || lastState.busy) return;
+    const key = interKey(frame);
+    inspection?.dialog.close();
+    const entry = entries.get(slot)!;
+    inspecting = { slot, key };
+    const current = inspection = inspectCtu(frame, track.name, track.codecFeatures, point, life.signal, layer => {
+      if (entries.get(slot) !== entry || !entry.enabled || !cached(slot) || interKey(cached(slot)!) !== key) return;
+      entry.ctu = layer ? { key, layer } : undefined;
+      entry.overlay?.setCtu(frame, layer);
+    }, entry.ctu?.key === key ? entry.ctu.layer : undefined);
+    current.dialog.addEventListener('close', () => {
+      if (inspection === current) { inspection = undefined; inspecting = undefined; }
+    }, { once: true });
+    void (async () => {
+      const active = () => current.dialog.open && cached(slot) && interKey(cached(slot)!) === key;
+      const previous = entries.get(slot)?.inter;
+      if (previous?.key === key) await previous.pending.catch(() => undefined);
+      if (!active()) return;
+      const intra = await requestIntra(slot, frame)?.pending.catch(() => undefined);
+      if (!active()) return;
+      current.update(intra);
+      const inter = await requestInter(slot, frame)?.pending.catch(() => undefined);
+      if (active()) current.update(intra, inter, true);
+    })();
+  }
+  inspectButton.onclick = () => inspect(hooks.selected());
   const modeButtons = [...$('bitstream-mode').querySelectorAll<HTMLButtonElement>('button')];
   const sizeStyle = $<HTMLButtonElement>('bitstream-size-fill');
   const displayToggle = $('bitstream-show-display'), frameToggle = $('bitstream-inspect-frame');
@@ -404,6 +438,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       if (hoverPointer?.slot === slot) clearHover();
       stopIntra(entry);
       stopInter(entry);
+      entry.ctu = undefined;
       entry.overlay?.dispose(); entry.overlay = undefined;
     }
     render();
@@ -539,6 +574,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     return depthLabel();
   }
   function localize() {
+    inspectButton.textContent = t(msg('ctu.inspect', '块检查器 · CTU / PU / SAO'));
     const opacityLabel = t(msg('bitstream.opacity','不透明度')), edges = t(msg('bitstream.boundaries','块边界'));
     $('bitstream-grip').setAttribute('aria-label', t(msg('shell.dragToolbar','拖动工具条')));
     $('bitstream-grip').setAttribute('data-tooltip', t(msg('shell.dragToolbar','拖动工具条')));
@@ -596,6 +632,12 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const track = state.tracks.find(track => track.slot === slot);
       if (!track || entries.get(slot)?.sourceId !== `${track.id}:${track.sourceGen}`) destroy(slot);
     }
+    if (inspecting && inspection?.dialog.open) {
+      const shown = cached(inspecting.slot);
+      if (state.playing || !shown || interKey(shown) !== inspecting.key) inspection.dialog.close();
+    }
+    const selected = hooks.selected();
+    inspectButton.disabled = state.playing || state.busy || !entries.get(selected)?.enabled || cached(selected)?.confidence !== 'exact';
     trigger.toggleAttribute('disabled', !state.tracks.some(track=>!track.failure));
     if (!state.tracks.length) { initialized=false; if(open) setOpen(false); }
     for(const [slot,entry] of entries) {
@@ -768,6 +810,14 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   }
 
   for (const [slot, stage] of stages) {
+    stage.addEventListener('click', event => {
+      if (!event.shiftKey || !entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden')) return;
+      const rect = stage.getBoundingClientRect();
+      const hit = entries.get(slot)?.overlay?.hitWithDisplacement(event.clientX - rect.left, event.clientY - rect.top);
+      if (!hit) return;
+      event.stopPropagation();
+      inspect(slot, hit.coded);
+    }, { capture: true, signal: life.signal });
     stage.addEventListener('pointermove', event => {
       if (!entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden') ||
           event.pointerType === 'touch' || event.buttons || (event.target as Element).closest('button,input,select')) {

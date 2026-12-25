@@ -1,0 +1,82 @@
+import type { ReadonlyAnalysisResult } from './contract.ts';
+import { nalPayload } from '../../media/codecs/parameter-bits.ts';
+import type { NaluRecord } from '../../media/codecs/configuration-nalus.ts';
+
+// Retain syntax values, not packet bytes. The checksum guards against picking a trace from another encode.
+export function sliceInfo(codec: ReadonlyAnalysisResult['codec'], n: NaluRecord, bytes: Uint8Array) {
+  const prefix = bytes.subarray(n.offset, n.offset + Math.min(n.size, 64));
+  const b = nalPayload(prefix, codec === 'h264' ? 1 : 2);
+  try {
+    if (codec === 'h264' && [1, 5].includes(n.type))
+      return { first_mb_in_slice: b.ue(), slice_type: b.ue(9), pic_parameter_set_id: b.ue(255) };
+    if (codec === 'vvc' && n.type <= 11) return { sh_picture_header_in_slice_header_flag: b.read(1) };
+    if (codec !== 'hevc' || n.type > 31) return;
+    const first = b.read(1);
+    const noOutput = n.type >= 16 && n.type <= 23 ? b.read(1) : undefined;
+    let hash = 2166136261;
+    for (const byte of prefix) hash = Math.imul(hash ^ byte, 16777619);
+    return { first_slice_segment_in_pic_flag: first, no_output_of_prior_pics_flag: noOutput,
+      slice_pic_parameter_set_id: b.ue(63), prefixHash: hash >>> 0 };
+  } catch { return; }
+}
+
+export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y: number) {
+  const col = Math.floor(x / size), row = Math.floor(y / size);
+  const address = row * Math.ceil(frame.width / size) + col;
+  let samples = 0, sum = 0, count = 0, bits = 0, known = true;
+  const modes = { intra: 0, inter: 0, skip: 0 };
+  for (const b of frame.blocks) {
+    if (Math.floor(b.x / size) !== col || Math.floor(b.y / size) !== row) continue;
+    count++;
+    modes[b.mode]++;
+    if (b.bits === undefined) known = false;
+    else bits += b.bits;
+    if (b.qp !== null) {
+      samples += b.width * b.height;
+      sum += b.qp * b.width * b.height;
+    }
+  }
+  return { address, col, row, size, count, ...modes, meanQP: samples ? +(sum / samples).toFixed(2) : null,
+    estimatedBits: known ? bits : null };
+}
+
+export interface SaoTrace {
+  schema: 'hevc-ctu-1';
+  source: string;
+  au: number;
+  poc: number;
+  width: number;
+  height: number;
+  size: number;
+  prefixHash: number;
+  cells: number[][];
+  syntax: { title: string; packet: number; fields: string[] }[];
+}
+
+export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrace {
+  const trace: SaoTrace = JSON.parse(text);
+  const hash = frame.nalus?.find(n => n.type <= 31)?.slice?.prefixHash;
+  if (frame.codec !== 'hevc' || trace?.schema !== 'hevc-ctu-1' || typeof trace.source !== 'string' ||
+      trace.au !== frame.picture.au || trace.width !== frame.width || trace.height !== frame.height ||
+      hash === undefined || trace.prefixHash !== hash || !Number.isSafeInteger(trace.poc) ||
+      (frame.references?.state === 'ready' && trace.poc !== frame.references.poc) ||
+      ![16, 32, 64].includes(trace.size)) throw Error('AU');
+  const cols = Math.ceil(frame.width / trace.size);
+  if (!Array.isArray(trace.cells) || trace.cells.length !== cols * Math.ceil(frame.height / trace.size)) throw Error('CTU');
+  for (const [i, cell] of trace.cells.entries()) {
+    if (!Array.isArray(cell) || cell.length !== 19 || !cell.every(Number.isSafeInteger) ||
+        ![0, 1, 2].includes(cell[0])) throw Error('SAO');
+    for (const k of [1, 7, 13]) {
+      if (![0, 1, 2].includes(cell[k]) || cell[k+1] < 0 || cell[k+1] > (cell[k] === 1 ? 31 : 3) ||
+          cell.slice(k+2, k+6).some(v => Math.abs(v) > 31)) throw Error('SAO');
+    }
+    if (cell[0]) {
+      const prev = trace.cells[i - (cell[0] === 1 ? 1 : cols)];
+      if (!prev || (cell[0] === 1 && i % cols === 0) || cell.some((v, j) => j && v !== prev[j])) throw Error('Merge');
+    }
+  }
+  if (!Array.isArray(trace.syntax) || trace.syntax.length > 512 || trace.syntax.some(s =>
+    typeof s.title !== 'string' || !Number.isSafeInteger(s.packet) || !Array.isArray(s.fields) ||
+    s.fields.some(v => typeof v !== 'string'))) throw Error('Syntax');
+  return trace;
+}

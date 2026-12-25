@@ -2843,6 +2843,54 @@
     "source": "核对来源与指纹，按系统提示完成导入",
     "translation": "Verify the source and fingerprint, then finish the import as prompted."
   },
+  "ctu.clear": {
+    "source": "清除叠加",
+    "translation": "Clear overlay"
+  },
+  "ctu.close": {
+    "source": "关闭检查器",
+    "translation": "Close inspector"
+  },
+  "ctu.export": {
+    "source": "导出选中块和已载入的分析数据",
+    "translation": "Export the selected block and loaded analysis data"
+  },
+  "ctu.help": {
+    "source": "如何采集 HEVC 语法和 SAO 参数？",
+    "translation": "How do I collect HEVC syntax and SAO parameters?"
+  },
+  "ctu.initial": {
+    "source": "初始配置",
+    "translation": "Initial configuration"
+  },
+  "ctu.inspect": {
+    "source": "块检查器 · CTU / PU / SAO",
+    "translation": "Block inspector · CTU / PU / SAO"
+  },
+  "ctu.invalid": {
+    "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
+    "translation": "Import failed. Check the HEVC source, AU and trace (8 MiB limit)."
+  },
+  "ctu.legend": {
+    "source": "紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块",
+    "translation": "Purple: intra · Teal: inter · Slate: skip · Click to select a block"
+  },
+  "ctu.loading": {
+    "source": "正在读取预测明细…",
+    "translation": "Loading prediction details…"
+  },
+  "ctu.noPu": {
+    "source": "当前块没有可用的预测明细",
+    "translation": "No prediction details available for this block"
+  },
+  "ctu.overlay": {
+    "source": "叠加到画面",
+    "translation": "Apply to video"
+  },
+  "ctu.zoom": {
+    "source": "放大选中的 CTU",
+    "translation": "Zoom into the selected CTU"
+  },
   "drawing.changed": {
     "source": "画面已变化，未将编辑写入其他帧",
     "translation": "The frame changed. Edits were not written to a different frame."

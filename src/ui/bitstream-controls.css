@@ -130,3 +130,20 @@
 .analysis-picture-hover-edge {
   position:absolute; outline:2px solid var(--hover-track-color); outline-offset:-1px; box-shadow:0 0 0 2px #15120b;
 }
+
+.ctu-inspector {
+  width:min(1180px,94vw); max-height:92dvh; padding:16px; border:0; border-radius:14px;
+  color:var(--text); background:var(--surface); font:13px/1.5 system-ui;
+}
+.ctu-inspector::backdrop { background:#030812b8; }
+.ctu-inspector header,.ctu-inspector nav { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.ctu-inspector header { justify-content:space-between; }
+.ctu-inspector section { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,29%); gap:16px; }
+.ctu-inspector canvas { display:block; width:100%; max-width:100%; cursor:crosshair; background:#121a24; }
+.ctu-inspector aside { max-height:72dvh; overflow:auto; background:var(--surface-group); padding:10px; border-radius:8px; }
+.ctu-inspector pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 12px; }
+.ctu-inspector :is(button,select,label) { cursor:pointer; padding:6px 10px; background:var(--surface-control); color:inherit; border-radius:6px; }
+.ctu-inspector summary,.ctu-inspector [aria-pressed=true] { color:var(--accent); cursor:pointer; }
+.ctu-inspector output { display:block; margin-top:8px; color:var(--text-secondary); }
+@media(max-width:740px) { .ctu-inspector section { grid-template-columns:1fr; } }
+.ctu-inspector output span { display:inline-block; margin:2px; padding:2px 6px; color:white; border-radius:4px; text-shadow:0 1px 3px #101820; }

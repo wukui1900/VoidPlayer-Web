@@ -1,3 +1,4 @@
+import { drawCtuGrid, type CtuLayer } from './ctu-grid.ts';
 import { pictureId, matchesAnalysisLayout } from "../../../../shared/analysis/bitstream/contract.ts";
 import type {
   AnalysisBlock,
@@ -47,6 +48,7 @@ export function createAnalysisOverlay(
     boundaries = true,
     labels = false,
     predictions: PredictionOverlayOptions | null = null;
+  let ctuLayer: { picture: string; layer: CtuLayer } | undefined;
   let lastDraw: {
     result: ReadonlyAnalysisResult;
     geometry: string;
@@ -215,6 +217,10 @@ export function createAnalysisOverlay(
     if (hasInterLayer) {
       drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect, boundaries, labels, !!highlight, textWidths, textLabels);
     }
+    if (ctuLayer?.picture === pictureId(result.picture)) {
+      const current = token;
+      drawCtuGrid(ctx, result.width, result.height, ctuLayer.layer, (x, y) => codedToViewport(x, y, current, g));
+    }
     // Paint after all fills/edges so adjacent blocks cannot cover the text.
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff'; ctx.lineWidth = 2.5;
@@ -325,6 +331,11 @@ export function createAnalysisOverlay(
 
   });
   return {
+    setCtu(value: ReadonlyAnalysisResult, layer: CtuLayer | null) {
+      ctuLayer = layer ? { picture: pictureId(value.picture), layer } : undefined;
+      lastDraw = null;
+      draw();
+    },
     setResult(value: ReadonlyAnalysisResult) {
       const current = session.getPresentedFrame(slot);
       if (

@@ -2988,6 +2988,54 @@
     "source": "核对来源与指纹，按系统提示完成导入",
     "params": {}
   },
+  "ctu.clear": {
+    "source": "清除叠加",
+    "params": {}
+  },
+  "ctu.close": {
+    "source": "关闭检查器",
+    "params": {}
+  },
+  "ctu.export": {
+    "source": "导出选中块和已载入的分析数据",
+    "params": {}
+  },
+  "ctu.help": {
+    "source": "如何采集 HEVC 语法和 SAO 参数？",
+    "params": {}
+  },
+  "ctu.initial": {
+    "source": "初始配置",
+    "params": {}
+  },
+  "ctu.inspect": {
+    "source": "块检查器 · CTU / PU / SAO",
+    "params": {}
+  },
+  "ctu.invalid": {
+    "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
+    "params": {}
+  },
+  "ctu.legend": {
+    "source": "紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块",
+    "params": {}
+  },
+  "ctu.loading": {
+    "source": "正在读取预测明细…",
+    "params": {}
+  },
+  "ctu.noPu": {
+    "source": "当前块没有可用的预测明细",
+    "params": {}
+  },
+  "ctu.overlay": {
+    "source": "叠加到画面",
+    "params": {}
+  },
+  "ctu.zoom": {
+    "source": "放大选中的 CTU",
+    "params": {}
+  },
   "drawing.changed": {
     "source": "画面已变化，未将编辑写入其他帧",
     "params": {}

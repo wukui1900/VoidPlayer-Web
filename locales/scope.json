@@ -34,6 +34,8 @@
     "src/ui/analysis/panel.ts",
     "src/ui/analysis/picture-overlay/block-display.ts",
     "src/ui/analysis/picture-overlay/controller.ts",
+    "src/ui/analysis/picture-overlay/ctu-grid.ts",
+    "src/ui/analysis/picture-overlay/ctu-inspector.ts",
     "src/ui/analysis/picture-overlay/frame-inspector.ts",
     "src/ui/analysis/picture-overlay/geometry.ts",
     "src/ui/analysis/picture-overlay/hover-card.ts",
