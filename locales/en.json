@@ -2843,6 +2843,10 @@
     "source": "核对来源与指纹，按系统提示完成导入",
     "translation": "Verify the source and fingerprint, then finish the import as prompted."
   },
+  "ctu.alfLegend": {
+    "source": "青色 亮度 ALF 开启 · 蓝灰 关闭",
+    "translation": "Teal: luma ALF on · Slate: off"
+  },
   "ctu.clear": {
     "source": "清除叠加",
     "translation": "Clear overlay"
@@ -2879,6 +2883,10 @@
     "source": "正在读取预测明细…",
     "translation": "Loading prediction details…"
   },
+  "ctu.mvLegend": {
+    "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
+    "translation": "Arrows sample runs of identical motion. Click to inspect the exact 4×4 displacement."
+  },
   "ctu.noPu": {
     "source": "当前块没有可用的预测明细",
     "translation": "No prediction details available for this block"
@@ -2886,6 +2894,18 @@
   "ctu.overlay": {
     "source": "叠加到画面",
     "translation": "Apply to video"
+  },
+  "ctu.tuLegend": {
+    "source": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0",
+    "translation": "Yellow: luma CBF = 1 · Light blue: luma CBF = 0"
+  },
+  "ctu.vvcHelp": {
+    "source": "如何采集 VVC 划分、变换、运动场和滤波参数？",
+    "translation": "How do I collect VVC partitions, transforms, motion fields and filter parameters?"
+  },
+  "ctu.vvcInvalid": {
+    "source": "无法导入，请核对 VVC 源文件、AU、块结构和采集数据（上限 32 MiB）。",
+    "translation": "Import failed. Check the VVC source, AU, partitions and trace (32 MiB limit)."
   },
   "ctu.zoom": {
     "source": "放大选中的 CTU",

@@ -692,6 +692,7 @@ export interface Sources {
   "connection.winRich2": "选择<strong>当前用户</strong>，点击“下一步”";
   "connection.winRich3": "选择“将所有的证书都放入下列存储”，浏览并选中<strong>受信任的根证书颁发机构</strong>";
   "connection.winStep4": "核对来源与指纹，按系统提示完成导入";
+  "ctu.alfLegend": "青色 亮度 ALF 开启 · 蓝灰 关闭";
   "ctu.clear": "清除叠加";
   "ctu.close": "关闭检查器";
   "ctu.export": "导出选中块和已载入的分析数据";
@@ -701,8 +702,12 @@ export interface Sources {
   "ctu.invalid": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。";
   "ctu.legend": "紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块";
   "ctu.loading": "正在读取预测明细…";
+  "ctu.mvLegend": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。";
   "ctu.noPu": "当前块没有可用的预测明细";
   "ctu.overlay": "叠加到画面";
+  "ctu.tuLegend": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0";
+  "ctu.vvcHelp": "如何采集 VVC 划分、变换、运动场和滤波参数？";
+  "ctu.vvcInvalid": "无法导入，请核对 VVC 源文件、AU、块结构和采集数据（上限 32 MiB）。";
   "ctu.zoom": "放大选中的 CTU";
   "drawing.changed": "画面已变化，未将编辑写入其他帧";
   "drawing.enterText": "输入文字";
@@ -2063,6 +2068,7 @@ export interface MessageParameters {
   "connection.winRich2": {  };
   "connection.winRich3": {  };
   "connection.winStep4": {  };
+  "ctu.alfLegend": {  };
   "ctu.clear": {  };
   "ctu.close": {  };
   "ctu.export": {  };
@@ -2072,8 +2078,12 @@ export interface MessageParameters {
   "ctu.invalid": {  };
   "ctu.legend": {  };
   "ctu.loading": {  };
+  "ctu.mvLegend": {  };
   "ctu.noPu": {  };
   "ctu.overlay": {  };
+  "ctu.tuLegend": {  };
+  "ctu.vvcHelp": {  };
+  "ctu.vvcInvalid": {  };
   "ctu.zoom": {  };
   "drawing.changed": {  };
   "drawing.enterText": {  };

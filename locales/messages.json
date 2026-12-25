@@ -2988,6 +2988,10 @@
     "source": "核对来源与指纹，按系统提示完成导入",
     "params": {}
   },
+  "ctu.alfLegend": {
+    "source": "青色 亮度 ALF 开启 · 蓝灰 关闭",
+    "params": {}
+  },
   "ctu.clear": {
     "source": "清除叠加",
     "params": {}
@@ -3024,12 +3028,28 @@
     "source": "正在读取预测明细…",
     "params": {}
   },
+  "ctu.mvLegend": {
+    "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
+    "params": {}
+  },
   "ctu.noPu": {
     "source": "当前块没有可用的预测明细",
     "params": {}
   },
   "ctu.overlay": {
     "source": "叠加到画面",
+    "params": {}
+  },
+  "ctu.tuLegend": {
+    "source": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0",
+    "params": {}
+  },
+  "ctu.vvcHelp": {
+    "source": "如何采集 VVC 划分、变换、运动场和滤波参数？",
+    "params": {}
+  },
+  "ctu.vvcInvalid": {
+    "source": "无法导入，请核对 VVC 源文件、AU、块结构和采集数据（上限 32 MiB）。",
     "params": {}
   },
   "ctu.zoom": {

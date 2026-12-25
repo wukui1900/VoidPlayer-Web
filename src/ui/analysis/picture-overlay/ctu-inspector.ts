@@ -1,10 +1,11 @@
+import { vvcDetail } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
 import { ctuAt, parseTrace, type SaoTrace } from '../../../../shared/analysis/bitstream/ctu.ts';
 import { describeIntraRecord, describeInterRecord, intraDirectionVector, type IntraFrame } from './prediction-model.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import { msg, t } from '../../../i18n.ts';
-import { colors, types, component, drawCtuGrid, type CtuLayer } from './ctu-grid.ts';
+import { colors, types, component, drawCtuGrid, depthColors, vvcLayers, type CtuLayer } from './ctu-grid.ts';
 
 const fmt = (record: object) => Object.entries(record).filter(([, v]) => v !== undefined)
   .map(([key, value]) => key + '  ' + (value ?? '—')).join('\n');
@@ -25,6 +26,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   const [close, grid, zoom, save, overlay, clear] = dialog.querySelectorAll('button');
   const file = dialog.querySelector('input')!;
   const layer = dialog.querySelector('select')!;
+  const vvc = frame.codec === 'vvc';
+  if (vvc) {
+    for (const name of vvcLayers) layer.add(new Option(name));
+    file.parentElement!.firstChild!.textContent = 'VVdeC JSON ↑';
+  }
   const status = dialog.querySelector('output')!;
   const sets = frame.containerHeader?.parameterSets ?? features?.parameterSets ?? [];
   const config = frame.containerHeader?.parameterSets ? 'Config #' + frame.picture.configuration : t(msg('ctu.initial', '初始配置'));
@@ -43,13 +49,13 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   dialog.setAttribute('aria-label', title);
   close.title = t(msg('ctu.close', '关闭检查器'));
   zoom.title = t(msg('ctu.zoom', '放大选中的 CTU'));
-  file.parentElement!.hidden = frame.codec !== 'hevc';
+  file.parentElement!.hidden = frame.codec === 'h264';
   const help = dialog.querySelector('details')!;
-  help.hidden = frame.codec !== 'hevc';
-  help.querySelector('summary')!.textContent = t(msg('ctu.help', '如何采集 HEVC 语法和 SAO 参数？'));
-  help.querySelector('pre')!.textContent = 'bash scripts/hevc-inspect/build.sh\npython3 scripts/hevc-inspect/export.py VIDEO ' +
+  help.hidden = frame.codec === 'h264';
+  help.querySelector('summary')!.textContent = vvc ? t(msg('ctu.vvcHelp', '如何采集 VVC 划分、变换、运动场和滤波参数？')) : t(msg('ctu.help', '如何采集 HEVC 语法和 SAO 参数？'));
+  help.querySelector('pre')!.textContent = `bash scripts/${frame.codec}-inspect/build.sh\npython3 scripts/${frame.codec}-inspect/export.py VIDEO ` +
     frame.picture.au + ' > trace.json';
-  layer.setAttribute('aria-label', 'CU / SAO');
+  layer.setAttribute('aria-label', vvc ? 'CU / SAO / TU / MV / MTT / ALF' : 'CU / SAO');
   save.title = t(msg('ctu.export', '导出选中块和已载入的分析数据'));
   overlay.textContent = t(msg('ctu.overlay', '叠加到画面'));
   clear.textContent = t(msg('ctu.clear', '清除叠加'));
@@ -126,8 +132,27 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     const lines = [fmt({ AU: frame.picture.au, POC: refs?.poc, type: refs?.frameType, PTS_µs: frame.sourcePtsUs,
       DTS_µs: frame.sourceDtsUs ?? null, QP: frame.qp.mean?.toFixed(2) ?? null, blocks: frame.blocks.length }),
       ...(refs?.edges ?? []).map(e => 'L' + e.list + ' → AU ' + e.au)];
-    if (ctu) lines.push('\nCTU  ·  ' + (trace ? 'libde265' : config), fmt(ctu));
+    if (ctu) lines.push('\nCTU  ·  ' + (trace ? (vvc ? 'VVdeC' : 'libde265') : config), fmt(ctu));
     lines.push('\n' + (frame.codec === 'h264' ? 'MB' : 'CU'), fmt(b));
+    const native = trace?.schema === 'vvc-ctu-1' ? trace : null;
+    const row = native?.blocks.find(([x, y]) => x === b.x && y === b.y);
+    const detail = row && vvcDetail(row, point);
+    if (detail) {
+      const { tu, motion, ...cu } = detail;
+      lines.push(cu.split, fmt({ ...cu, split: undefined }), '\nTU · Y', fmt(tu));
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2/scale;
+      ctx.strokeRect(tu.x, tu.y, tu.width, tu.height);
+      if (motion) {
+        lines.push('\nMV · 4×4  (' + motion.x + ', ' + motion.y + ')');
+        ctx.strokeStyle = '#ff9940';
+        ctx.strokeRect(motion.x, motion.y, 4, 4);
+        for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
+          lines.push('L' + i + '[' + mv.index + '] → POC ' + mv.poc + '  (' + mv.dx + ', ' + mv.dy + ') px');
+          arrow(mv.dx, mv.dy, i ? '#ff93de' : '#57ffff', { x: motion.x, y: motion.y, width: 4, height: 4 });
+        }
+      }
+    }
     const record = inter?.recordAt(point);
     const y = intra?.recordAt('Y', point), chroma = intra?.recordAt('CbCr', point);
     function arrow(dx: number, dy: number, color: string, rect: { x: number; y: number; width: number; height: number }) {
@@ -175,17 +200,25 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         if (cell[k]) lines.push('Δ  ' + cell.slice(k+2, k+6).join('  '));
       }
     }
+    if (ctu && native) {
+      const [Y, Cb, Cr, filter] = native.alf[ctu.address];
+      lines.push('\nALF', fmt({ Y, Cb, Cr, filter: Y ? filter : null }));
+    }
     text.textContent = lines.join('\n');
     status.replaceChildren();
-    if (plane) types.forEach((label, index) => {
+    const legend = plane === 7 ? depthColors.map((_, i) => 'MTT ' + i + (i === 5 ? '+' : '')) : types;
+    if (plane === 4) status.textContent = t(msg('ctu.tuLegend', '黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0'));
+    else if (plane === 5 || plane === 6) status.textContent = t(msg('ctu.mvLegend', '箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。'));
+    else if (plane === 8) status.textContent = t(msg('ctu.alfLegend', '青色 亮度 ALF 开启 · 蓝灰 关闭'));
+    else if (plane) legend.forEach((label, index) => {
       const tag = document.createElement('span');
-      tag.style.background = colors[index];
+      tag.style.background = (plane === 7 ? depthColors : colors)[index];
       tag.textContent = label;
       status.append(tag);
     });
     else status.textContent = t(msg('ctu.legend', '紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块'));
     save.onclick = () => {
-      const data = { picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, y, chroma, inter: record, sets, nalus: frame.nalus, trace };
+      const data = { picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, vvc: detail, y, chroma, inter: record, sets, nalus: frame.nalus, trace };
       const link = document.createElement('a');
       link.download = 'AU-' + frame.picture.au + '.json';
       link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
@@ -205,16 +238,17 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     const input = file.files?.[0];
     if (!input) return;
     try {
-      if (input.size > 8 * 1024 * 1024) throw Error('size');
+      if (input.size > (vvc ? 32 : 8) * 1024 * 1024) throw Error('size');
       const result = parseTrace(await input.text(), frame);
       if (!dialog.open) return;
       trace = result;
       size = trace.size;
-      layer.selectedIndex = 1;
+      layer.selectedIndex = vvc ? 4 : 1;
       syntax();
       draw();
     } catch {
-      status.textContent = t(msg('ctu.invalid', '无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。'));
+      status.textContent = vvc ? t(msg('ctu.vvcInvalid', '无法导入，请核对 VVC 源文件、AU、块结构和采集数据（上限 32 MiB）。')) :
+        t(msg('ctu.invalid', '无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。'));
     } finally { file.value = ''; }
   };
   syntax();
