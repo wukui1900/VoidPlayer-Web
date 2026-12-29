@@ -172,3 +172,7 @@
 .stream-tabs button[aria-pressed=true] { background:#28577a; color:#fff; }
 .stream-details dt i { display:inline-block; width:10px; height:10px; margin-right:6px; border:1px solid #8994a2; }
 .stream-details dd { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+#open-stream-info { width:100%; text-align:left; background:var(--surface-control); color:var(--accent); padding:6px 9px; border-radius:6px; }
+.ctu-fields > section { padding:0; overflow:visible; }
+.ctu-fields details { max-height:180px; overflow:auto; overflow-wrap:anywhere; }
+.ctu-fields details div { padding:4px 0; border-bottom:1px solid var(--divider); }

@@ -5,7 +5,7 @@ import { ctuAt, parseTrace, type SaoTrace } from '../../../../shared/analysis/bi
 import { describeIntraRecord, describeInterRecord, intraDirectionVector, type IntraFrame } from './prediction-model.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import { msg, t } from '../../../i18n.ts';
-import { predictionType, predictionRegions, predictionColors } from './block-display.ts';
+import { predictionType, predictionColors } from './block-display.ts';
 import { pictureCtuSize, colors, types, component, drawCtuGrid, depthColors, vvcLayers, type CtuLayer } from './ctu-grid.ts';
 
 const fmt = (record: object) => Object.entries(record).filter(([, v]) => v !== undefined)
@@ -107,17 +107,33 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   document.addEventListener('keydown', escape, { signal });
   document.querySelector('.comparison')!.append(sidebar);
 
-  function group(title: string, values: object) {
-    const heading = document.createElement('h4'), rows = document.createElement('dl');
-    heading.textContent = title;
+  const categories = ['General', 'Size', 'PU', 'TU', 'MV', 'SAO', 'ALF'] as const;
+  type Category = typeof categories[number];
+  const sections = new Map<Category, HTMLElement>();
+  function group(category: Category, values: object, title = '') {
+    const rows = document.createElement('dl');
     for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) continue;
+      if (!value || value === '0' || value === '0.00' || value === '—' || value === 'off' || value === 'OFF') continue;
       const term = document.createElement('dt'), cell = document.createElement('dd');
       term.textContent = key;
-      cell.textContent = String(value ?? '—');
+      cell.textContent = String(value);
       rows.append(term, cell);
     }
-    fields.append(heading, rows);
+    if (!rows.childElementCount) return;
+    let section = sections.get(category);
+    if (!section) {
+      section = document.createElement('section');
+      const heading = document.createElement('h4');
+      heading.textContent = category;
+      section.append(heading);
+      sections.set(category, section);
+    }
+    if (title) {
+      const caption = document.createElement('strong');
+      caption.textContent = title;
+      section.append(caption);
+    }
+    section.append(rows);
   }
 
   function branch(label: string, content: string) {
@@ -187,10 +203,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.lineWidth = 1 / scale;
     for (const block of frame.blocks) {
       if (block.x < view.x || block.y < view.y || block.x >= view.x + view.width || block.y >= view.y + view.height) continue;
-      predictionRegions(block, inter, native.get(block.y*frame.width+block.x), (x,y,w,h,color) => {
-        ctx.fillStyle = color;
-        ctx.fillRect(x,y,w,h);
-      });
+      ctx.fillStyle = predictionColors[predictionType(block, inter, native.get(block.y*frame.width+block.x))];
+      ctx.fillRect(block.x, block.y, block.width, block.height);
       ctx.strokeStyle = '#152334';
       ctx.strokeRect(block.x, block.y, block.width, block.height);
     }
@@ -213,13 +227,19 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     const row = native.get(b.y * frame.width + b.x);
     const detail = row && vvcDetail(row, point);
     const type = predictionType(b, inter, row, point);
+    const typeName = type === 'special' ? 'INTRA · ' + [row?.[17] && 'LFNST', row?.[13] && 'MIP', row?.[15].some(tu => tu[5]) && 'MTS'].filter(Boolean).join(' + ') : type.toUpperCase();
     const unit = frame.codec === 'h264' ? 'MB' : 'CU';
     const qp = b.qp ?? row?.[4] ?? '—';
     const chip = document.createElement('i');
     chip.style.background = predictionColors[type];
-    summary.replaceChildren(chip, unit + ' #' + index + ' · ' + b.width + '×' + b.height + ' · ' + type.toUpperCase() + ' · QP ' + qp);
+    summary.replaceChildren(chip, unit + ' #' + index + ' · ' + b.width + '×' + b.height + ' · ' + typeName + ' · QP ' + qp);
     fields.replaceChildren();
-    group(t(msg('ctu.selected', '选中块')), {
+    sections.clear();
+    group('General', { [unit]: '#' + index, AU: '#' + frame.picture.au, POC: refs?.poc, type: refs?.frameType,
+      prediction: typeName, QP: qp, LFNST: row?.[17],
+      [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? 'VVdeC 3.0 + WASM' : 'libde265 + WASM') : 'WASM',
+    });
+    group('Size', { [unit]: b.width + '×' + b.height, split: detail?.split, MTT: detail?.mttDepth,
       [t(msg('ctu.position', '左上角'))]: b.x + ', ' + b.y,
       [t(msg('ctu.sample', '选中像素'))]: Math.floor(point.x) + ', ' + Math.floor(point.y),
       CTU: ctu ? '#' + ctu.address + '  (' + ctu.col + ', ' + ctu.row + ')' : undefined,
@@ -230,12 +250,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         (100 * b.bits / ctu.estimatedBits).toFixed(1) + '%' : undefined,
       'ΔQP · CTU': typeof qp === 'number' && ctu && ctu.meanQP !== null && ctu.qpPixels === ctu.pixels ?
         (qp - ctu.meanQP).toFixed(2) : undefined,
-      [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? 'VVdeC 3.0 + WASM' : 'libde265 + WASM') : 'WASM',
     });
     if (detail) {
-      const { tu, motion, ...cu } = detail;
-      group('VVC · CU', cu);
-      group('TU · Y', tu);
+      const { tu, motion, split, mttDepth, lfnst, ...cu } = detail;
+      group('PU', cu, 'VVC');
+      group('TU', tu, 'Y');
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 2/scale;
       ctx.strokeRect(tu.x, tu.y, tu.width, tu.height);
@@ -244,7 +263,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         ctx.strokeStyle = '#ff9940';
         ctx.strokeRect(motion.x, motion.y, 4, 4);
         for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
-          group(location + ' · L' + i + '[' + mv.index + ']', { POC: mv.poc, MV: '(' + mv.dx + ', ' + mv.dy + ') px' });
+          group('MV', { POC: mv.poc, MV: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
           arrow(mv.dx, mv.dy, i ? '#0066ff' : '#ff0000', b);
         }
       }
@@ -257,7 +276,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       ctx.translate(rect.x + rect.width/2, rect.y + rect.height/2);
       ctx.rotate(Math.atan2(dy, dx));
       const length = Math.hypot(dx, dy);
-      const tip = Math.min(length/2, 10/scale);
+      const tip = Math.max(5/scale, Math.min(length/2, 10/scale));
       ctx.strokeStyle = color;
       ctx.lineWidth = 3/scale;
       ctx.beginPath();
@@ -269,10 +288,10 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     for (const r of [y, chroma]) if (r) {
       const info = describeIntraRecord(frame.codec, r);
       const v = intraDirectionVector(frame.codec, r);
-      group('PU ' + r.components + ' · ' + info.modeText, {
+      group('PU', {
         'θ ↻': v ? (Math.atan2(v.dy, v.dx)*180/Math.PI).toFixed(2) + '°' : undefined,
         tools: info.tags.join(' ') || undefined, ...r,
-      });
+      }, r.components + ' · ' + info.modeText);
       if (v) {
         const d = Math.min(r.width, r.height) * .45;
         if (r === y) arrow(v.dx*d, v.dy*d, '#fff', r);
@@ -280,43 +299,52 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     }
     if (record) {
       const { l0, l1, ...rest } = record;
-      group('PU · ' + describeInterRecord(frame.codec, record).join(' '), rest);
+      group('PU', rest, describeInterRecord(frame.codec, record).join(' '));
       for (const [i, mv] of [l0, l1].entries()) if (mv) {
         const dx = mv.x/mv.denominator, dy = mv.y/mv.denominator;
-        group('L' + i + ' → AU ' + mv.au, {
+        group('MV', {
           MV: '(' + mv.x + ', ' + mv.y + ') / ' + mv.denominator,
           Δ: '(' + dx + ', ' + dy + ') px', '|MV|': Math.hypot(dx, dy).toFixed(2) + ' px',
-        });
+        }, 'L' + i + ' → AU ' + mv.au);
         arrow(dx, dy, i ? '#0066ff' : '#ff0000', record);
       }
     }
-    if (!record && !y && !chroma) fields.append(complete ? t(msg('ctu.noPu', '当前块没有可用的预测明细')) :
+    if (!detail && !record && !y && !chroma) fields.append(complete ? t(msg('ctu.noPu', '当前块没有可用的预测明细')) :
       t(msg('ctu.loading', '正在读取预测明细…')));
-    if (ctu) group('CTU #' + ctu.address + ' · ' + ctu.size + '×' + ctu.size, {
-      CU: ctu.count, Intra: ctu.intra, Inter: ctu.inter, Skip: ctu.skip, 'QP μ': ctu.meanQP,
-      'QP min – max': ctu.minQP === null ? null : ctu.minQP + ' – ' + ctu.maxQP,
-      [t(msg('ctu.coverage', 'QP 像素覆盖'))]: ctu.qpPixels + ' / ' + ctu.pixels,
-      [t(msg('ctu.bits', '估算比特'))]: ctu.estimatedBits,
-    });
+    if (row && row[16].length > 1) {
+      const list = document.createElement('details'), title = document.createElement('summary');
+      title.textContent = 'MV · 4×4 · ' + row[16].length;
+      list.append(title);
+      let cell = 0;
+      for (const run of row[16]) {
+        const line = document.createElement('div');
+        const refs = [1,5].filter(k => run[k] >= 0).map(k =>
+          'L' + (k === 1 ? 0 : 1) + '[' + run[k] + '] POC ' + run[k+1] + ' (' + run[k+2]/16 + ', ' + run[k+3]/16 + ') px');
+        line.textContent = '#' + cell + ' × ' + run[0] + ' · ' + refs.join(' / ');
+        list.append(line);
+        cell += run[0];
+      }
+      sections.get('MV')?.append(list);
+    }
     const cell = ctu && trace?.cells[ctu.address];
     if (cell) {
       const sao: Record<string, string> = {};
       for (const [i, label] of ['Y', 'Cb', 'Cr'].entries()) {
         const k = 1 + i*6;
+        if (!cell[k]) continue;
         sao[label] = types[component(cell, k)] + (cell[k] === 1 ? ' @' + cell[k+1] : '') +
           (cell[k] ? ' · Δ ' + cell.slice(k+2, k+6).join(', ') : '');
       }
-      group('SAO · Merge ' + ['—', '←', '↑'][cell[0]], sao);
+      group('SAO', { Merge: ['—', '←', '↑'][cell[0]], ...sao });
     }
     if (ctu && trace?.schema === 'vvc-ctu-1') {
       const [Y, Cb, Cr, filter] = trace.alf[ctu.address];
       group('ALF', { Y, Cb, Cr, filter: Y ? filter : null });
     }
-    group(t(msg('ctu.frame', '当前帧')) + ' · AU ' + frame.picture.au, {
-      POC: refs?.poc, type: refs?.frameType, PTS_µs: frame.sourcePtsUs, DTS_µs: frame.sourceDtsUs ?? null,
-      'QP μ': frame.qp.mean?.toFixed(2) ?? null, [unit]: frame.blocks.length,
-      ...Object.fromEntries([0, 1].map(i => ['L' + i, refs?.edges.filter(e => e.list === i).map(e => 'AU ' + e.au).join(', ') || undefined])),
-    });
+    for (const key of categories) {
+      const section = sections.get(key);
+      if (section) fields.append(section);
+    }
     // TU outlines may coincide with the entire CU. Keep the selected pixel visible.
     ctx.beginPath();
     ctx.arc(point.x, point.y, 6 / scale, 0, Math.PI * 2);
@@ -328,7 +356,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     status.replaceChildren();
     const legend = plane === 7 ? depthColors.map((_, i) => 'MTT ' + i + (i === 5 ? '+' : '')) : types;
     if (plane === 4) status.textContent = t(msg('ctu.tuLegend', '黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0'));
-    else if (plane === 5 || plane === 6) status.textContent = t(msg('ctu.mvLegend', '箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。'));
+    else if (plane === 5 || plane === 6) status.textContent = t(msg('ctu.mvTips', '箭头尖端表示实际位移，点击查看 4×4 运动信息。'));
     else if (plane === 8) status.textContent = t(msg('ctu.alfLegend', '青色 亮度 ALF 开启 · 蓝灰 关闭'));
     else if (plane) legend.forEach((label, index) => {
       const tag = document.createElement('span');
@@ -340,7 +368,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       if (label === 'ibc' && !vvc) continue;
       const dot = document.createElement('i');
       dot.style.background = color;
-      status.append(dot, label === 'ibc' ? 'IBC' : label);
+      status.append(dot, label === 'special' ? t(msg('bitstream.specialIntra','特殊帧内')) : label.toUpperCase());
     }
     save.onclick = () => {
       const data = { picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, vvc: detail, y, chroma, inter: record, sets, nalus: frame.nalus, trace };

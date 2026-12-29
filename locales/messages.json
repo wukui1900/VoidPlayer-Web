@@ -2614,6 +2614,10 @@
     "source": "片源已变更，请重新载入后分析",
     "params": {}
   },
+  "bitstream.specialIntra": {
+    "source": "特殊帧内",
+    "params": {}
+  },
   "bitstream.totalBlocks": {
     "source": "{count} 块",
     "params": {
@@ -2992,10 +2996,6 @@
     "source": "关闭检查器",
     "params": {}
   },
-  "ctu.coverage": {
-    "source": "QP 像素覆盖",
-    "params": {}
-  },
   "ctu.density": {
     "source": "估算 bit/像素",
     "params": {}
@@ -3006,10 +3006,6 @@
   },
   "ctu.export": {
     "source": "导出选中块和已载入的分析数据",
-    "params": {}
-  },
-  "ctu.frame": {
-    "source": "当前帧",
     "params": {}
   },
   "ctu.gestures": {
@@ -3040,8 +3036,8 @@
     "source": "正在读取预测明细…",
     "params": {}
   },
-  "ctu.mvLegend": {
-    "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
+  "ctu.mvTips": {
+    "source": "箭头尖端表示实际位移，点击查看 4×4 运动信息。",
     "params": {}
   },
   "ctu.neighbors": {
@@ -3062,10 +3058,6 @@
   },
   "ctu.sample": {
     "source": "选中像素",
-    "params": {}
-  },
-  "ctu.selected": {
-    "source": "选中块",
     "params": {}
   },
   "ctu.share": {
@@ -5427,6 +5419,10 @@
   },
   "stream.motion": {
     "source": "运动矢量",
+    "params": {}
+  },
+  "stream.open": {
+    "source": "左侧信息栏 · 码流 / 图像 / DPB",
     "params": {}
   },
   "stream.pause": {

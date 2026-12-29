@@ -2466,6 +2466,10 @@
     "source": "片源已变更，请重新载入后分析",
     "translation": "The source has changed. Reload it before analyzing."
   },
+  "bitstream.specialIntra": {
+    "source": "特殊帧内",
+    "translation": "Special intra"
+  },
   "bitstream.totalBlocks": {
     "source": "{count} 块",
     "translation": "{count} blocks"
@@ -2846,10 +2850,6 @@
     "source": "关闭检查器",
     "translation": "Close inspector"
   },
-  "ctu.coverage": {
-    "source": "QP 像素覆盖",
-    "translation": "QP pixel coverage"
-  },
   "ctu.density": {
     "source": "估算 bit/像素",
     "translation": "Est. bits/pixel"
@@ -2861,10 +2861,6 @@
   "ctu.export": {
     "source": "导出选中块和已载入的分析数据",
     "translation": "Export the selected block and loaded analysis data"
-  },
-  "ctu.frame": {
-    "source": "当前帧",
-    "translation": "Current frame"
   },
   "ctu.gestures": {
     "source": "左键选块 · Ctrl + 左键拖动画笔",
@@ -2894,9 +2890,9 @@
     "source": "正在读取预测明细…",
     "translation": "Loading prediction details…"
   },
-  "ctu.mvLegend": {
-    "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
-    "translation": "Arrows sample runs of identical motion. Click to inspect the exact 4×4 displacement."
+  "ctu.mvTips": {
+    "source": "箭头尖端表示实际位移，点击查看 4×4 运动信息。",
+    "translation": "Arrow tips show actual displacement. Click for 4×4 motion details."
   },
   "ctu.neighbors": {
     "source": "点击选块，方向键跳到相邻块",
@@ -2917,10 +2913,6 @@
   "ctu.sample": {
     "source": "选中像素",
     "translation": "Selected pixel"
-  },
-  "ctu.selected": {
-    "source": "选中块",
-    "translation": "Selected block"
   },
   "ctu.share": {
     "source": "CTU 码量占比",
@@ -5119,6 +5111,10 @@
   "stream.motion": {
     "source": "运动矢量",
     "translation": "Motion vectors"
+  },
+  "stream.open": {
+    "source": "左侧信息栏 · 码流 / 图像 / DPB",
+    "translation": "Left panel · Stream / Picture / DPB"
   },
   "stream.pause": {
     "source": "请暂停后查看",

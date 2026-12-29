@@ -91,23 +91,36 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
-      ctx.strokeStyle = k === 1 ? '#ff0000' : '#0066ff';
-      let cell = Math.floor(h/8)*(w/4) + Math.floor(w/8);
-      const run = runs.find(r => (cell -= r[0]) < 0);
-      if (run && run[k] >= 0) {
-        const cx = x+w/2, cy = y+h/2;
+      if (!runs.length) continue;
+      const seen = new Set<number>();
+      const cx = x+w/2, cy = y+h/2;
+      ctx.beginPath();
+      for (const run of runs) {
+        if (run[k] < 0) continue;
+        const id = run[k+2]*1048576 + run[k+3];
+        if (seen.has(id)) continue;
+        seen.add(id);
         const a = project(cx, cy), b = project(cx + run[k+2]/16, cy + run[k+3]/16);
         const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
-        if (!len) continue;
-        const s = Math.min(.4, 5/len);
-        ctx.beginPath();
+        if (!len) {
+          ctx.moveTo(a.x+1.5,a.y);
+          ctx.arc(a.x,a.y,1.5,0,Math.PI*2);
+          continue;
+        }
+        // Preserve the exact vector tip. Only the chevron has a minimum screen size.
+        const s = (k === 1 ? 5 : 3.5)/len;
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
-        ctx.lineTo(b.x-s*(dx+dy), b.y-s*(dy-dx));
+        ctx.lineTo(b.x-s*(dx+dy*.7), b.y-s*(dy-dx*.7));
         ctx.moveTo(b.x, b.y);
-        ctx.lineTo(b.x-s*(dx-dy), b.y-s*(dy+dx));
-        ctx.stroke();
+        ctx.lineTo(b.x-s*(dx-dy*.7), b.y-s*(dy+dx*.7));
       }
+      ctx.strokeStyle = 'rgba(10,14,22,.8)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = k === 1 ? '#ff0000' : '#0066ff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
   }
 }

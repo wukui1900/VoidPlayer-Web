@@ -112,13 +112,16 @@ export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: Rea
       alf.push(take(4));
     } else if (tag === -102) {
       const fields = take(14);
+      // The last tool word packs MIP in bit 0 and lfnstIdx in bits 1–2.
+      const lfnst = fields[13] >> 1;
+      fields[13] &= 1;
       let path = '';
       while (words[cursor] !== -1) {
         if (cursor >= words.length || path.length >= 15) throw Error('VVdeC split');
         path += words[cursor++];
       }
       cursor++;
-      blocks.push([...fields, path, [], []] as unknown as VvcData['blocks'][number]);
+      blocks.push([...fields, path, [], [], ...(lfnst ? [lfnst] : [])] as unknown as VvcData['blocks'][number]);
     } else if (tag === -103) {
       blocks[blocks.length - 1][15].push(take(6) as VvcData['blocks'][number][15][number]);
     } else if (tag === -104) {

@@ -12,7 +12,8 @@ import type { IntraFrame } from './prediction-model.ts';
 
 export const depthLabel = (kind?: BlockDepth) => kind === 'vvc-qt' ? t(msg('bitstream.qtDepth', 'QT 深度')) :
   kind === 'hevc-cu' ? t(msg('bitstream.cuDepth', 'CU 深度')) : t(msg('bitstream.treeDepth', '树深度'));
-export const predictionLabel = (mode: AnalysisBlock['mode'] | 'uni' | 'bi' | 'ibc') =>
+export const predictionLabel = (mode: AnalysisBlock['mode'] | 'uni' | 'bi' | 'ibc' | 'special') =>
+  mode === 'special' ? t(msg('bitstream.specialIntra','特殊帧内')) :
   mode === 'uni' ? t(msg('bitstream.predUni', '单向')) : mode === 'bi' ? t(msg('bitstream.predBi', '双向')) :
   mode === 'ibc' ? 'IBC' : mode === 'intra' ? t(msg('bitstream.intra', '帧内')) :
   mode === 'inter' ? t(msg('bitstream.inter', '帧间')) : t(msg('bitstream.skip', '跳过'));

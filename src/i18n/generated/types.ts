@@ -599,6 +599,7 @@ export interface Sources {
   "bitstream.showTrackOverlay": "显示轨道 {slot} 的遮罩";
   "bitstream.skip": "跳过";
   "bitstream.sourceChanged": "片源已变更，请重新载入后分析";
+  "bitstream.specialIntra": "特殊帧内";
   "bitstream.totalBlocks": "{count} 块";
   "bitstream.treeDepth": "树深度";
   "bitstream.unsupportedCodec": "此编码暂不支持码流分析";
@@ -693,11 +694,9 @@ export interface Sources {
   "ctu.bits": "估算比特";
   "ctu.clear": "清除叠加";
   "ctu.close": "关闭检查器";
-  "ctu.coverage": "QP 像素覆盖";
   "ctu.density": "估算 bit/像素";
   "ctu.depth": "深度";
   "ctu.export": "导出选中块和已载入的分析数据";
-  "ctu.frame": "当前帧";
   "ctu.gestures": "左键选块 · Ctrl + 左键拖动画笔";
   "ctu.help": "如何采集 HEVC 语法和 SAO 参数？";
   "ctu.initial": "初始配置";
@@ -705,13 +704,12 @@ export interface Sources {
   "ctu.invalid": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。";
   "ctu.jump": "定位";
   "ctu.loading": "正在读取预测明细…";
-  "ctu.mvLegend": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。";
+  "ctu.mvTips": "箭头尖端表示实际位移，点击查看 4×4 运动信息。";
   "ctu.neighbors": "点击选块，方向键跳到相邻块";
   "ctu.noPu": "当前块没有可用的预测明细";
   "ctu.overlay": "叠加到画面";
   "ctu.position": "左上角";
   "ctu.sample": "选中像素";
-  "ctu.selected": "选中块";
   "ctu.share": "CTU 码量占比";
   "ctu.source": "数据来源";
   "ctu.tuLegend": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0";
@@ -1261,6 +1259,7 @@ export interface Sources {
   "stream.legend": "图例";
   "stream.mean": "平均 QP";
   "stream.motion": "运动矢量";
+  "stream.open": "左侧信息栏 · 码流 / 图像 / DPB";
   "stream.pause": "请暂停后查看";
   "stream.picture": "图像信息";
   "stream.read": "分析当前帧";
@@ -1999,6 +1998,7 @@ export interface MessageParameters {
   "bitstream.showTrackOverlay": { "slot": string | number };
   "bitstream.skip": {  };
   "bitstream.sourceChanged": {  };
+  "bitstream.specialIntra": {  };
   "bitstream.totalBlocks": { "count": string | number };
   "bitstream.treeDepth": {  };
   "bitstream.unsupportedCodec": {  };
@@ -2093,11 +2093,9 @@ export interface MessageParameters {
   "ctu.bits": {  };
   "ctu.clear": {  };
   "ctu.close": {  };
-  "ctu.coverage": {  };
   "ctu.density": {  };
   "ctu.depth": {  };
   "ctu.export": {  };
-  "ctu.frame": {  };
   "ctu.gestures": {  };
   "ctu.help": {  };
   "ctu.initial": {  };
@@ -2105,13 +2103,12 @@ export interface MessageParameters {
   "ctu.invalid": {  };
   "ctu.jump": {  };
   "ctu.loading": {  };
-  "ctu.mvLegend": {  };
+  "ctu.mvTips": {  };
   "ctu.neighbors": {  };
   "ctu.noPu": {  };
   "ctu.overlay": {  };
   "ctu.position": {  };
   "ctu.sample": {  };
-  "ctu.selected": {  };
   "ctu.share": {  };
   "ctu.source": {  };
   "ctu.tuLegend": {  };
@@ -2661,6 +2658,7 @@ export interface MessageParameters {
   "stream.legend": {  };
   "stream.mean": {  };
   "stream.motion": {  };
+  "stream.open": {  };
   "stream.pause": {  };
   "stream.picture": {  };
   "stream.read": {  };

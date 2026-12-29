@@ -420,7 +420,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','编码大小','质量劣化']);
         assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').count() === 0, 'no tree depth overlay');
         await setMode('modes');
-        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','单向','双向','跳过','帧间','IBC']);
+        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','特殊帧内','单向','双向','跳过','帧间','IBC']);
         await fold(frameToggle, true);
         await chooseTrack('A');
         assert.equal(await drawer.locator('select, input[type="checkbox"]').count(), 0, 'uses project menus and exports details by default');
@@ -428,7 +428,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.ok(await page.locator('#bitstream-display').isHidden());
         assert.ok(await drawer.locator('[data-readings]').isHidden(), 'prediction has its own statistics');
         const predictionLabels = await drawer.locator('[data-bins] button > :first-child').allTextContents();
-        assert.ok(predictionLabels.length && predictionLabels.every(name => ['帧内','单向','双向','跳过','帧间','IBC'].includes(name)));
+        assert.ok(predictionLabels.length && predictionLabels.every(name => ['帧内','特殊帧内','单向','双向','跳过','帧间','IBC'].includes(name)));
         const predictionColors = await readOverlay();
         await fold(frameToggle, false);
         assert.deepEqual(await readOverlay(), predictionColors, 'folding both sections preserves the prediction overlay');

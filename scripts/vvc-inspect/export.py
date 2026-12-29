@@ -72,7 +72,11 @@ def export(source, au, directory):
             alf.append(list(map(int, fields[19:])))
         elif kind == 'CU':
             # CU geometry, QP, QT depth, prediction and tools, split path, TUs and raster MV runs.
-            blocks.append([*map(int, fields[:-1]), fields[-1].rstrip('.'), [], []])
+            tools = int(fields[13])
+            block = [*map(int, fields[:13]), tools & 1, fields[-1].rstrip('.'), [], []]
+            if tools >> 1:
+                block.append(tools >> 1)
+            blocks.append(block)
         elif kind in ('TU', 'MV'):
             blocks[-1][15 if kind == 'TU' else 16].append(list(map(int, fields)))
     if len(frames) != 1 or not blocks:

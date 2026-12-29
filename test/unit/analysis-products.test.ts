@@ -1,4 +1,4 @@
-import { pictureCtuSize } from '../../src/ui/analysis/picture-overlay/ctu-grid.ts';
+import { pictureCtuSize, drawCtuGrid } from '../../src/ui/analysis/picture-overlay/ctu-grid.ts';
 import { vvcDetail, type VvcBlock } from '../../shared/analysis/bitstream/vvc-blocks.ts';
 import { ctuAt, sliceInfo, parseTrace, unpackVvcTrace } from '../../shared/analysis/bitstream/ctu.ts';
 import { validatePredictions, copyPredictions } from '../../shared/analysis/bitstream/predictions.ts';
@@ -73,7 +73,7 @@ test('CTU grid requires an unambiguous SPS for this picture and never draws on A
   parameterSets.push({ ...sps, id: 1, ctuSize: 64 });
   assert.equal(pictureCtuSize(frame), undefined);
   assert.deepEqual(['intra', 'uni', 'bi', 'skip'].map(key => blockColor('modes', key)),
-    ['#ff0000', '#99d7ff', '#a6efb0', 'transparent']);
+    ['#fe4500', '#4169e1', '#32cd32', 'transparent']);
 });
 
 test('coverage across 32-cell word boundaries detects overlap and holes even in unsorted rows', () => {
@@ -643,6 +643,16 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   assert.deepEqual(unpackVvcTrace(words, hash, frame), { ...trace, source: 'VVdeC WASM' });
   assert.throws(() => unpackVvcTrace(words.slice(0, -1), hash, frame));
   assert.throws(() => unpackVvcTrace(words, hash + 1, frame));
+  const lines: number[][] = [];
+  const ctx = new Proxy({}, { get: (_, key) => key === 'lineTo' ? (...args: number[]) => lines.push(args) : () => {} });
+  for (const plane of [5,6]) drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
+    { size:32, plane, grid:false, trace:parsed }, (x,y) => ({x,y}));
+  // The first CU has two distinct L0 vectors and one L1. The tip is unscaled.
+  for (const [dx,dy] of [[-1,3],[-8,0],[2,-7]]) {
+    const tip = lines.findIndex(([x,y]) => x === 8+dx/16 && y === 16+dy/16);
+    assert.ok(tip >= 0);
+    assert.ok(Math.hypot(lines[tip+1][0]-lines[tip][0], lines[tip+1][1]-lines[tip][1]) > 3);
+  }
   const above = vvcDetail(blocks[0], { x: 15.9, y: 15.9 });
   assert.equal(above?.split, 'CTU → BT-V');
   assert.equal(above?.tu.cbf, 1);
@@ -676,4 +686,18 @@ test('VVC direction follows the selected motion cell and skip takes precedence',
   assert.equal(predictionType(block,null,row,{x:5,y:1}), 'bi');
   assert.equal(predictionType({...block,mode:'skip'},null,row), 'skip');
   assert.equal(predictionType(block), 'inter');
+});
+
+test('special intra palette uses LFNST, MIP and non-default luma transforms', () => {
+  const block = { ...result().blocks[0], mode:'intra' as const };
+  const row: VvcBlock = [0,0,8,8,23,0,1,0,0,0,-1,0,0,0,'',[[0,0,8,8,1,0]],[]];
+  assert.equal(predictionType(block,null,row), 'intra');
+  row[17] = 2;
+  assert.equal(blockColor('modes',predictionType(block,null,row)), '#ab2523');
+  row.pop();
+  row[13] = 1;
+  assert.equal(predictionType(block,null,row), 'special');
+  row[13] = 0;
+  row[15][0][5] = 2;
+  assert.equal(predictionType(block,null,row), 'special');
 });

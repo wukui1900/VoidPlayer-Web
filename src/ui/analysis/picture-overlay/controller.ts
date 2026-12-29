@@ -13,7 +13,7 @@ import type { ReviewSession } from "../../../session.ts";
 import type { Slot } from "../../../../shared/review/model.ts";
 import { analyzeBlockQuality } from '../../../../shared/analysis/bitstream/quality.ts';
 import type { BlockTemporalHint } from '../../../../shared/analysis/bitstream/quality.ts';
-import { blockColor, predictionRegions, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
+import { blockColor, predictionType, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
 import type { BlockFilter, FillMode } from './block-display.ts';
 import { drawPredictionInterLayer, drawPredictionIntraLayer } from './prediction-canvas.ts';
 import type { PredictionOverlayOptions } from './prediction-canvas.ts';
@@ -169,21 +169,14 @@ export function createAnalysisOverlay(
       const native = applied?.native?.get(b.y * result.width + b.x);
       const qp = b.qp ?? native?.[4];
       const key = fill === 'none' ? null : fill === 'qp' ? (qp === undefined ? null : String(Math.max(0, qp)))
-        : fill === 'modes' ? b.mode
+        : fill === 'modes' ? predictionType(b, activePredictions?.interFrame, native)
         : blockKeyInFrame(result, idx, b, fill, temporal);
       const match = highlight && matchesBlockFilter(result, idx, b, highlight, temporal);
       if (match) {
         ctx.fillStyle = 'rgb(255,224,76)';
         ctx.fillRect(x, y, w, h);
       } else if (!highlight && key !== null && fill !== 'none') {
-        if (fill === 'modes') {
-          const current = token;
-          predictionRegions(b, activePredictions?.interFrame, native, (bx,by,bw,bh,color) => {
-            const from = codedToViewport(bx,by,current,g), to = codedToViewport(bx+bw,by+bh,current,g);
-            ctx.fillStyle = color;
-            ctx.fillRect(from.x,from.y,to.x-from.x,to.y-from.y);
-          });
-        } else if (fill === 'quality' && qualityMap?.summary.state === 'ready') {
+        if (fill === 'quality' && qualityMap?.summary.state === 'ready') {
           ctx.fillStyle = blockQualityFill(qualityMap.degradation[idx]);
           ctx.fillRect(x, y, w, h);
         } else {

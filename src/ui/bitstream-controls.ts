@@ -68,7 +68,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const panel = $('analysis-overlay-panel'), trigger = $('toggle-analysis-overlay');
   let open = false, initialized = false, mode: Dimension = 'sizes', boundaries = true, ctuGrid = true, opacity = 75;
-  let predPlane: PredictionPlane = 'Y', predIntraDir = false, predMvL0 = false, predMvL1 = false, predInterTools = false;
+  let predPlane: PredictionPlane = 'Y', predIntraDir = false, predMvL0 = true, predMvL1 = true, predInterTools = false;
   let filter: BlockFilter | null = null;
   let pendingDegradedFilter: { slot: Slot } | null = null;
   let hoverPointer: {slot: Slot; x: number; y: number} | null = null, hoverFrame = 0;
@@ -82,6 +82,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       <div id="bitstream-tracks" class="viewport-tool-tracks" role="group"></div>
       <button id="bitstream-close" class="icon-button viewport-tool-close" type="button">${icon('close')}</button>
     </div>
+    <button id="open-stream-info" type="button" aria-controls="inspector-panel"></button>
     <div id="bitstream-retries"></div>
     <div id="bitstream-mode" role="group">${modes.map(value =>
       `<button type="button" data-mode="${value}" aria-pressed="false">${icon(modeIcons[value])}<span></span></button>`).join('')}</div>
@@ -611,7 +612,13 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     if (key === 'quality') return t(msg('bitstream.qualityDegradation', '质量劣化'));
     return depthLabel();
   }
+  $('open-stream-info').onclick = () => {
+    const toggle = $('toggle-inspector');
+    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+    document.querySelector<HTMLButtonElement>('.stream-tabs button[aria-pressed=true]')?.focus();
+  };
   function localize() {
+    $('open-stream-info').textContent = '← ' + t(msg('stream.open', '左侧信息栏 · 码流 / 图像 / DPB'));
     inspectButton.title = t(msg('ctu.gestures', '左键选块 · Ctrl + 左键拖动画笔'));
     inspectButton.textContent = t(msg('ctu.inspect', '块检查器 · CTU / PU / SAO'));
     const opacityLabel = t(msg('bitstream.opacity','不透明度')), edges = t(msg('bitstream.boundaries','块边界'));
@@ -623,7 +630,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     $('bitstream-mode').setAttribute('aria-label', t(msg('bitstream.analysisMode', '分析模式')));
     for (const button of modeButtons) button.querySelector('span')!.textContent = modeTitle(button.dataset.mode as Dimension);
     displayToggle.querySelector('span')!.textContent = t(msg('bitstream.displayTab', '画面显示'));
-    $('bitstream-prediction-key').replaceChildren(...(['intra','uni','bi','skip','inter','ibc'] as const).map(key => {
+    $('bitstream-prediction-key').replaceChildren(...(['intra','special','uni','bi','skip','inter','ibc'] as const).map(key => {
       const item = document.createElement('span'), dot = document.createElement('i');
       dot.style.backgroundColor = predictionColors[key];
       if (key === 'skip') dot.style.border = '1px dashed currentColor';

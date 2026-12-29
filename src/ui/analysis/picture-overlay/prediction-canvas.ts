@@ -192,16 +192,18 @@ function strokeVectors(ctx: CanvasRenderingContext2D, vectors: readonly VectorAr
 
   for (const v of vectors) {
     const dx = v.tx - v.ox, dy = v.ty - v.oy, len = Math.hypot(dx, dy);
-    dots.moveTo(v.ox + 1.8, v.oy);
-    dots.arc(v.ox, v.oy, 1.8, 0, Math.PI * 2);
-    if (!len) continue;
+    if (!len) {
+      dots.moveTo(v.ox + 1.8, v.oy);
+      dots.arc(v.ox, v.oy, 1.8, 0, Math.PI * 2);
+      continue;
+    }
     hasShafts = true;
     shafts.moveTo(v.ox, v.oy);
     shafts.lineTo(v.tx, v.ty);
     {
       hasHeads = true;
       const ux = dx / len, uy = dy / len;
-      const headLen = Math.min(6.5, len * 0.42), headW = headLen * 0.5;
+      const headLen = Math.max(color === '#ff0000' ? 5 : 3.5, Math.min(6.5, len * 0.42)), headW = headLen * 0.7;
       const bx = v.tx - ux * headLen, by = v.ty - uy * headLen;
       heads.moveTo(bx - uy * headW, by + ux * headW);
       heads.lineTo(v.tx, v.ty);
