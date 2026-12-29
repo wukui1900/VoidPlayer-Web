@@ -13,7 +13,7 @@ import type { ReviewSession } from "../../../session.ts";
 import type { Slot } from "../../../../shared/review/model.ts";
 import { analyzeBlockQuality } from '../../../../shared/analysis/bitstream/quality.ts';
 import type { BlockTemporalHint } from '../../../../shared/analysis/bitstream/quality.ts';
-import { blockColor, predictionType, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
+import { blockColor, predictionRegions, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
 import type { BlockFilter, FillMode } from './block-display.ts';
 import { drawPredictionInterLayer, drawPredictionIntraLayer } from './prediction-canvas.ts';
 import type { PredictionOverlayOptions } from './prediction-canvas.ts';
@@ -48,7 +48,7 @@ export function createAnalysisOverlay(
     ctuGrid = true,
     predictions: PredictionOverlayOptions | null = null;
   let selected: { picture: string; block: AnalysisBlock } | undefined;
-  let ctuLayer: { picture: string; layer: CtuLayer; signedQp?: Map<number, number> } | undefined;
+  let ctuLayer: { picture: string; layer: CtuLayer; native?: Map<number, import('../../../../shared/analysis/bitstream/vvc-blocks.ts').VvcBlock> } | undefined;
   let lastDraw: {
     result: ReadonlyAnalysisResult;
     geometry: string;
@@ -102,7 +102,7 @@ export function createAnalysisOverlay(
       ? session.bitstreamQualityTemporal(slot, result.picture) : null;
     const activePredictions = fill === 'modes' ? predictions : null;
     const hasIntraLayer = !!activePredictions?.intraFrame && (activePredictions.plane === 'CbCr' || activePredictions.intraDirections);
-    const hasInterLayer = !!activePredictions?.interFrame && (activePredictions.interTools || activePredictions.mvL0 || activePredictions.mvL1);
+    const hasInterLayer = !!activePredictions?.interFrame;
     const predSig = `${hasIntraLayer ? `${activePredictions!.plane}:${activePredictions!.intraDirections}:${activePredictions!.intraFrame!.yRecords.length}:${activePredictions!.intraFrame!.chromaRecords.length}` : ''}|${hasInterLayer ? `${activePredictions!.mvL0}:${activePredictions!.mvL1}:${activePredictions!.interTools}:${activePredictions!.interFrame!.allRecords().length}` : ''}`;
     if (
       lastDraw?.result === result &&
@@ -152,7 +152,6 @@ export function createAnalysisOverlay(
     const colors = new Map<string, string>();
     const highlight = filter?.picture === result ? filter : null;
     const qualityMap = fill === 'quality' || highlight?.dimension === 'quality' ? analyzeBlockQuality(result, temporal) : null;
-    const chromaOnlyIntra = hasIntraLayer && activePredictions!.plane === 'CbCr';
     const applied = ctuLayer?.picture === pictureId(result.picture) ? ctuLayer : undefined;
     const layer = applied?.layer;
     const size = layer?.size ?? pictureCtuSize(result, result.containerHeader?.parameterSets ? undefined :
@@ -160,7 +159,6 @@ export function createAnalysisOverlay(
     let blockIndex = 0;
     for (const b of result.blocks) {
       const idx = blockIndex++;
-      if (chromaOnlyIntra && b.mode === 'intra' && !highlight) continue;
       const a = codedToViewport(b.x, b.y, token, g),
         z = codedToViewport(b.x + b.width, b.y + b.height, token, g),
         x = Math.min(a.x, z.x),
@@ -168,18 +166,23 @@ export function createAnalysisOverlay(
         w = Math.abs(z.x - a.x),
         h = Math.abs(z.y - a.y);
       // Only the validated native trace distinguishes zero from negative Main10 QpY.
-      const qp = b.qp ?? applied?.signedQp?.get(b.y * result.width + b.x);
+      const native = applied?.native?.get(b.y * result.width + b.x);
+      const qp = b.qp ?? native?.[4];
       const key = fill === 'none' ? null : fill === 'qp' ? (qp === undefined ? null : String(Math.max(0, qp)))
-        : fill === 'modes' ? predictionType(b, activePredictions?.interFrame)
+        : fill === 'modes' ? b.mode
         : blockKeyInFrame(result, idx, b, fill, temporal);
       const match = highlight && matchesBlockFilter(result, idx, b, highlight, temporal);
       if (match) {
         ctx.fillStyle = 'rgb(255,224,76)';
         ctx.fillRect(x, y, w, h);
       } else if (!highlight && key !== null && fill !== 'none') {
-        if (chromaOnlyIntra) {
-          ctx.fillStyle = 'rgba(42,48,60,0.52)';
-          ctx.fillRect(x, y, w, h);
+        if (fill === 'modes') {
+          const current = token;
+          predictionRegions(b, activePredictions?.interFrame, native, (bx,by,bw,bh,color) => {
+            const from = codedToViewport(bx,by,current,g), to = codedToViewport(bx+bw,by+bh,current,g);
+            ctx.fillStyle = color;
+            ctx.fillRect(from.x,from.y,to.x-from.x,to.y-from.y);
+          });
         } else if (fill === 'quality' && qualityMap?.summary.state === 'ready') {
           ctx.fillStyle = blockQualityFill(qualityMap.degradation[idx]);
           ctx.fillRect(x, y, w, h);
@@ -351,11 +354,11 @@ export function createAnalysisOverlay(
       draw();
     },
     setCtu(value: ReadonlyAnalysisResult, layer: CtuLayer | null) {
-      const signedQp = new Map<number, number>();
-      if (layer?.trace?.schema === 'vvc-ctu-1' && value.capabilities.qp !== 'ready') {
-        for (const [x, y, , , qp] of layer.trace.blocks) signedQp.set(y * value.width + x, qp);
+      const native = new Map<number, import('../../../../shared/analysis/bitstream/vvc-blocks.ts').VvcBlock>();
+      if (layer?.trace?.schema === 'vvc-ctu-1') {
+        for (const row of layer.trace.blocks) native.set(row[1] * value.width + row[0], row);
       }
-      ctuLayer = layer ? { picture: pictureId(value.picture), layer, signedQp } : undefined;
+      ctuLayer = layer ? { picture: pictureId(value.picture), layer, native } : undefined;
       lastDraw = null;
       draw();
     },

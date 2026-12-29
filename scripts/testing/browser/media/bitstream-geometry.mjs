@@ -69,8 +69,6 @@ await withBrowserFixture({ caseName, engine, roots: [directory],
                 if (await toggle.getAttribute('aria-pressed') !== 'true')
                     await toggle.click();
                 await page.locator('#bitstream-mode [data-mode="sizes"]').click();
-                const sizeFill = page.locator('#bitstream-size-fill');
-                if (await sizeFill.getAttribute('aria-pressed') === 'true') await sizeFill.click();
                 if (await page.locator('#bitstream-boundaries').getAttribute('aria-pressed') !== 'true') await page.locator('#bitstream-boundaries').click();
                 await page.locator('#bitstream-overlay-A').waitFor({ state: 'visible' });
                 // B gives split mode a real second track. The oracle below uses only fixture

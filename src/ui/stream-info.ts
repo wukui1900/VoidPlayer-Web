@@ -1,0 +1,122 @@
+import type { ReviewSession } from '../session.ts';
+import type { Slot } from '../../shared/review/model.ts';
+import type { ReadonlyAnalysisResult } from '../../shared/analysis/bitstream/contract.ts';
+import { msg, t } from '../i18n.ts';
+import { predictionColors } from './analysis/picture-overlay/block-display.ts';
+import { predictionLabel } from './analysis/picture-overlay/frame-inspector.ts';
+
+export function installStreamInfo(session: ReviewSession, refresh: () => void, signal: AbortSignal) {
+  const properties = document.getElementById('track-properties')!;
+  const nav = document.createElement('div'), panel = document.createElement('div');
+  nav.className = 'stream-tabs';
+  panel.className = 'track-properties stream-details';
+  properties.before(nav, panel);
+  let tab = 0, previous: ReadonlyAnalysisResult | null = null, signature = '';
+  const labels = () => [t(msg('stream.info','码流信息')), t(msg('stream.picture','图像信息')),
+    t(msg('stream.headers','头信息')), 'DPB', t(msg('stream.legend','图例'))];
+  const buttons = labels().map((_, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.onclick = () => { tab = index; panel.scrollTop = 0; refresh(); };
+    nav.append(button);
+    return button;
+  });
+  signal.addEventListener('abort', () => { properties.hidden = false; nav.remove(); panel.remove(); });
+  function render(slot: Slot, frame: ReadonlyAnalysisResult | null, available: boolean, busy: boolean) {
+    const titles = labels(), key = [slot,tab,available,busy,titles[0]].join('/');
+    if (key === signature && (tab === 0 || tab === 4 || previous === frame)) return;
+    previous = frame;
+    signature = key;
+    buttons.forEach((b,i) => { b.textContent = titles[i]; b.setAttribute('aria-pressed', String(tab === i)); });
+    properties.hidden = tab !== 0;
+    panel.hidden = tab === 0;
+    panel.replaceChildren();
+    if (!tab) return;
+    let dl = document.createElement('dl');
+    function section(title: string) {
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      dl = document.createElement('dl');
+      panel.append(heading, dl);
+    }
+    function row(name: string, value: unknown, color?: string) {
+      const line = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = name;
+      dd.textContent = String(value ?? '—');
+      if (color) {
+        const dot = document.createElement('i');
+        dot.style.background = color;
+        dt.prepend(dot);
+      }
+      line.append(dt,dd); dl.append(line);
+    }
+    section(titles[tab]);
+    if (tab === 4) {
+      for (const k of Object.keys(predictionColors) as (keyof typeof predictionColors)[])
+        row(predictionLabel(k), k === 'inter' ? t(msg('stream.unknown','方向未知')) : k.toUpperCase(), predictionColors[k]);
+      section(t(msg('stream.motion','运动矢量')));
+      row('L0','Δx, Δy (px)','#ff0000');
+      row('L1','Δx, Δy (px)','#0066ff');
+      return;
+    }
+    if (!frame) {
+      const button = document.createElement('button');
+      button.textContent = busy ? t(msg('stream.pause','请暂停后查看')) : t(msg('stream.read','分析当前帧'));
+      button.disabled = busy || !available;
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await session.requestBitstreamAnalysis(slot, signal); }
+        catch { button.textContent = t(msg('stream.retry','暂无数据，重试')); }
+        finally { button.disabled = false; refresh(); }
+      };
+      panel.append(button);
+      return;
+    }
+    const refs = frame.references;
+    row('AU', frame.picture.au);
+    row('POC', refs?.poc);
+    row(t(msg('stream.type','帧类型')),refs?.frameType);
+    if (tab === 1) {
+      row('PTS (µs)',frame.sourcePtsUs);
+      row('DTS (µs)',frame.sourceDtsUs);
+      row('NAL (B)',frame.nalus?.reduce((sum,n)=>sum+n.size,0));
+      row('Y (bit)',frame.qp.bitDepth);
+      row(t(msg('stream.mean','平均 QP')),frame.qp.mean?.toFixed(2));
+      if (frame.blocks.length) {
+        section((frame.codec === 'h264' ? 'MB' : 'CU') + ' · ' + frame.blocks.length);
+        const counts = { intra:0, inter:0, skip:0 };
+        for (const b of frame.blocks) counts[b.mode]++;
+        for (const k of Object.keys(counts) as (keyof typeof counts)[]) row(predictionLabel(k), counts[k]);
+      }
+    } else if (tab === 2) {
+      const config = frame.containerHeader;
+      if (config) {
+        section(config.box);
+        row('B',config.byteLength);
+        for (const set of config.parameterSets ?? []) {
+          for (const [k,v] of Object.entries(set)) row(k,v);
+        }
+      }
+      for (const [source, units] of [[config?.box,config?.nalus],['AU',frame.nalus]] as const) {
+        units?.forEach((n,i) => {
+          section(source + ' · NAL #' + i);
+          row('type',n.type); row('offset (B)',n.offset); row('size (B)',n.size);
+          if (frame.codec !== 'h264') { row('TemporalId',n.temporalId); row('LayerId',n.layer); }
+          for (const [k,v] of Object.entries(n.slice ?? {})) row(k,v);
+        });
+      }
+    } else {
+      section(t(msg('stream.active','仅显示活动参考列表，不含完整 DPB 驻留状态')));
+      for (const list of [0,1]) {
+        const edges = refs?.edges.filter(e=>e.list === list);
+        row('L'+list, refs?.state === 'ready' ? edges?.length : undefined);
+        if (refs?.state !== 'ready') continue;
+        for (const edge of edges ?? []) {
+          const ref = session.queryBitstreamDiagrams(slot,edge.au,1)?.pictures.find(p=>p.picture.au===edge.au);
+          row('AU '+edge.au, ref?.references ? ref.references.frameType+' · POC '+ref.references.poc : '—');
+        }
+      }
+    }
+  }
+  return render;
+}

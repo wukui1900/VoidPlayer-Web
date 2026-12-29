@@ -60,6 +60,7 @@
     "src/ui/arrangement-icon.ts",
     "src/ui/audio-preference.ts",
     "src/ui/bitstream-controls.ts",
+    "src/ui/stream-info.ts",
     "src/ui/bitstream-reasons.ts",
     "src/ui/brand-cinema.ts",
     "src/ui/brand-effects.ts",

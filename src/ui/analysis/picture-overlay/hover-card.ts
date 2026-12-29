@@ -12,6 +12,7 @@ export interface BlockHoverTrack {
   name: string;
   timeUs?: number;
   block: Readonly<AnalysisBlock>;
+  prediction?: Parameters<typeof predictionLabel>[0];
   depth?: BlockDepth;
   interTools?: readonly string[];
   intraDetail?: { plane: 'Y' | 'CbCr'; rect: { x: number; y: number; width: number; height: number }; modeText: string; tags: readonly string[] } | null;
@@ -79,7 +80,7 @@ function createTrackDetails(slot: Slot) {
     updateText(time, `${track.timeUs === undefined ? '—' : formatTime(track.timeUs)} PTS`);
     updateText(position, `${block.x}, ${block.y}`);
     updateText(size, `${block.width}×${block.height}`);
-    updateText(prediction, predictionLabel(block.mode));
+    updateText(prediction, predictionLabel(track.prediction ?? block.mode));
     if (previousTools !== track.interTools) {
       previousTools = track.interTools;
       tools.replaceChildren(...(track.interTools ?? []).map(tool => {

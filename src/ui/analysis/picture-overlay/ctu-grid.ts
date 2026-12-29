@@ -92,14 +92,10 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
       ctx.strokeStyle = k === 1 ? '#ff0000' : '#0066ff';
-      let start = 0;
-      for (const run of runs) {
-        const index = start + Math.floor((run[0]-1)/2);
-        start += run[0];
-        if (run[k] < 0) continue;
-        // Uniform CUs get one centered arrow. Otherwise sample the middle 4×4 cell of each run.
-        const cx = x + (runs.length === 1 ? w/2 : (index % (w/4))*4 + 2);
-        const cy = y + (runs.length === 1 ? h/2 : Math.floor(index/(w/4))*4 + 2);
+      let cell = Math.floor(h/8)*(w/4) + Math.floor(w/8);
+      const run = runs.find(r => (cell -= r[0]) < 0);
+      if (run && run[k] >= 0) {
+        const cx = x+w/2, cy = y+h/2;
         const a = project(cx, cy), b = project(cx + run[k+2]/16, cy + run[k+3]/16);
         const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
         if (!len) continue;

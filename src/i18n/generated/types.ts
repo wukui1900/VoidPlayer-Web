@@ -562,11 +562,9 @@ export interface Sources {
   "bitstream.overlayControls": "分析遮罩";
   "bitstream.partitions": "块划分";
   "bitstream.pauseInspect": "暂停后检查当前帧";
-  "bitstream.predAffine": "仿射";
   "bitstream.predBi": "双向";
   "bitstream.predChroma": "CbCr 色度";
   "bitstream.predComponent": "预测分量";
-  "bitstream.predDir": "方向";
   "bitstream.predInterOnlyHevcVvc": "仅 HEVC / VVC 导出帧间工具与 PU 明细";
   "bitstream.predInterTools": "帧间工具";
   "bitstream.predIntraDir": "帧内方向";
@@ -577,6 +575,7 @@ export interface Sources {
   "bitstream.predMvL0": "L0 矢量";
   "bitstream.predMvL1": "L1 矢量";
   "bitstream.predPauseHint": "暂停后加载预测明细";
+  "bitstream.predUni": "单向";
   "bitstream.predictionTypes": "预测类型";
   "bitstream.qp": "QP 热图";
   "bitstream.qtDepth": "QT 深度";
@@ -598,8 +597,6 @@ export interface Sources {
   "bitstream.qualityWorstBlock": "最差块";
   "bitstream.resourceLimit": "分析达到资源上限，请缩短区间或选择更近的起点";
   "bitstream.showTrackOverlay": "显示轨道 {slot} 的遮罩";
-  "bitstream.sizeFill": "按块尺寸填色";
-  "bitstream.sizeFillShort": "尺寸填色";
   "bitstream.skip": "跳过";
   "bitstream.sourceChanged": "片源已变更，请重新载入后分析";
   "bitstream.totalBlocks": "{count} 块";
@@ -717,7 +714,6 @@ export interface Sources {
   "ctu.selected": "选中块";
   "ctu.share": "CTU 码量占比";
   "ctu.source": "数据来源";
-  "ctu.splitPu": "分区帧间";
   "ctu.tuLegend": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0";
   "ctu.vvFailed": "VVdeC 分析不可用，可手动导入 JSON。";
   "ctu.vvLoading": "VVdeC 正在分析当前帧…";
@@ -1259,6 +1255,18 @@ export interface Sources {
   "sources.tooltipLibrary": "{name}（{root}）";
   "sources.tooltipLocalOnly": "{name}（本地文件，仅本机预览）";
   "sources.waitingForStableFile": "等待文件稳定";
+  "stream.active": "仅显示活动参考列表，不含完整 DPB 驻留状态";
+  "stream.headers": "头信息";
+  "stream.info": "码流信息";
+  "stream.legend": "图例";
+  "stream.mean": "平均 QP";
+  "stream.motion": "运动矢量";
+  "stream.pause": "请暂停后查看";
+  "stream.picture": "图像信息";
+  "stream.read": "分析当前帧";
+  "stream.retry": "暂无数据，重试";
+  "stream.type": "帧类型";
+  "stream.unknown": "方向未知";
   "sync.disconnectedKeepDrafts": "连接中断 · 本机草稿保留";
   "sync.frameMark": "画面标注";
   "sync.keepCopy": "保留为新标注";
@@ -1315,6 +1323,7 @@ export interface Sources {
   "tracks.durationCoversIndexedPortion": "{p0} · 时长为已索引范围";
   "tracks.exportAllCodingFeatures": "导出全部轨道 JSON";
   "tracks.fileIntegrity": "文件完整性";
+  "tracks.fileRate": "文件平均码率";
   "tracks.fileSize": "大小";
   "tracks.frameDuration": "帧时长";
   "tracks.frameIndex": "帧索引";
@@ -1953,11 +1962,9 @@ export interface MessageParameters {
   "bitstream.overlayControls": {  };
   "bitstream.partitions": {  };
   "bitstream.pauseInspect": {  };
-  "bitstream.predAffine": {  };
   "bitstream.predBi": {  };
   "bitstream.predChroma": {  };
   "bitstream.predComponent": {  };
-  "bitstream.predDir": {  };
   "bitstream.predInterOnlyHevcVvc": {  };
   "bitstream.predInterTools": {  };
   "bitstream.predIntraDir": {  };
@@ -1968,6 +1975,7 @@ export interface MessageParameters {
   "bitstream.predMvL0": {  };
   "bitstream.predMvL1": {  };
   "bitstream.predPauseHint": {  };
+  "bitstream.predUni": {  };
   "bitstream.predictionTypes": {  };
   "bitstream.qp": {  };
   "bitstream.qtDepth": {  };
@@ -1989,8 +1997,6 @@ export interface MessageParameters {
   "bitstream.qualityWorstBlock": {  };
   "bitstream.resourceLimit": {  };
   "bitstream.showTrackOverlay": { "slot": string | number };
-  "bitstream.sizeFill": {  };
-  "bitstream.sizeFillShort": {  };
   "bitstream.skip": {  };
   "bitstream.sourceChanged": {  };
   "bitstream.totalBlocks": { "count": string | number };
@@ -2108,7 +2114,6 @@ export interface MessageParameters {
   "ctu.selected": {  };
   "ctu.share": {  };
   "ctu.source": {  };
-  "ctu.splitPu": {  };
   "ctu.tuLegend": {  };
   "ctu.vvFailed": {  };
   "ctu.vvLoading": {  };
@@ -2650,6 +2655,18 @@ export interface MessageParameters {
   "sources.tooltipLibrary": { "name": string | number; "root": string | number };
   "sources.tooltipLocalOnly": { "name": string | number };
   "sources.waitingForStableFile": {  };
+  "stream.active": {  };
+  "stream.headers": {  };
+  "stream.info": {  };
+  "stream.legend": {  };
+  "stream.mean": {  };
+  "stream.motion": {  };
+  "stream.pause": {  };
+  "stream.picture": {  };
+  "stream.read": {  };
+  "stream.retry": {  };
+  "stream.type": {  };
+  "stream.unknown": {  };
   "sync.disconnectedKeepDrafts": {  };
   "sync.frameMark": {  };
   "sync.keepCopy": {  };
@@ -2706,6 +2723,7 @@ export interface MessageParameters {
   "tracks.durationCoversIndexedPortion": { "p0": string | number };
   "tracks.exportAllCodingFeatures": {  };
   "tracks.fileIntegrity": {  };
+  "tracks.fileRate": {  };
   "tracks.fileSize": {  };
   "tracks.frameDuration": {  };
   "tracks.frameIndex": {  };

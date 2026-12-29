@@ -159,3 +159,21 @@ test('纵轴上限在上、零在下，大小单位为 KiB', () => {
   assert.ok(maxLabel!.y < zeroLabel!.y, `上限 y=${maxLabel!.y} 应在零 y=${zeroLabel!.y} 之上`);
   assert.ok(maxLabel!.y < 30, `上限应靠近顶部，y=${maxLabel!.y}`);
 });
+
+test('frame type labels are centered above their size bars', () => {
+  const m = model(0, 400_000);
+  const groups = groupSamples([{ slot: 'A', samples: sampleRefs([100_000,200_000,300_000]) }], 2000);
+  m.sampleGlyphs = layoutMergedSamples(groups, {
+    trackOrder: ['A'], viewStart: 0, viewEnd: 400_000, gutter: 46, plotW: 600,
+    rowY: 0, rowH: 60, yMaxSize: 1000, mediaBySlot: mediaBySlot as never,
+  });
+  m.sampleGlyphs.forEach((g,i) => { g.frameType = 'IPB'[i]; });
+  const calls = { fillRect: [] as number[][], fillText: [] as unknown[][] };
+  drawAnalysis(mockCtx(calls), m);
+  assert.equal(m.sampleGlyphs.length, 3);
+  for (const { rect, frameType } of m.sampleGlyphs) {
+    const label = calls.fillText.find(args => args[0] === frameType);
+    assert.equal(label?.[1], rect.x + rect.width / 2);
+    assert.ok(Number(label?.[2]) < rect.y);
+  }
+});

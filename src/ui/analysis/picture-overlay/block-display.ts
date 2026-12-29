@@ -1,3 +1,4 @@
+import type { VvcBlock } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import { analyzeBlockQuality, QUALITY_SEVERITIES, QUALITY_THRESHOLDS } from '../../../../shared/analysis/bitstream/quality.ts';
@@ -114,19 +115,52 @@ export function matchesBlockFilter(
   return key === filter.key;
 }
 
-// VideoAnalyzer palette. Refine a CU only when a decoded PU supplies the subtype.
 export const predictionColors = {
-  intra: '#00a0ff', inter: '#ff0000', skip: '#00ff00', merge: '#00ffa0', ibc: '#ff00ff', split: '#ffc800',
+  intra: '#ff0000', uni: '#99d7ff', bi: '#a6efb0', skip: 'transparent', inter: '#9098a4', ibc: '#c6afd9',
 };
 
-export function predictionType(block: AnalysisBlock, inter?: InterFrame | null) {
-  if (!inter || block.mode === 'skip') return block.mode;
-  const pu = inter.recordAt(block);
+export function predictionType(block: AnalysisBlock, inter?: InterFrame | null, native?: VvcBlock,
+  point = { x: block.x + block.width/2, y: block.y + block.height/2 }): keyof typeof predictionColors {
+  if (native?.[7] || block.mode === 'skip') return 'skip';
+  if (native?.[6] === 2) return 'ibc';
+  if (block.mode === 'intra') return 'intra';
+  if (native) {
+    let cell = Math.floor((point.y-native[1])/4)*(native[2]/4) + Math.floor((point.x-native[0])/4);
+    const run = native[16].find(r => (cell -= r[0]) < 0);
+    if (run) return run[1] >= 0 && run[5] >= 0 ? 'bi' : 'uni';
+  }
+  const pu = inter?.recordAt(point);
   if (pu?.model === 'IBC') return 'ibc';
-  if (!pu || block.mode !== 'inter') return block.mode;
-  if (inter.codec === 'vvc' && pu.merge) return 'merge';
-  if (inter.codec === 'hevc' && (pu.width !== block.width || pu.height !== block.height)) return 'split';
-  return 'inter';
+  return pu?.l0 && pu.l1 ? 'bi' : pu?.l0 || pu?.l1 ? 'uni' : 'inter';
+}
+
+// Paint only the regions whose reference direction changes within a CU.
+export function predictionRegions(block: AnalysisBlock, inter: InterFrame | null | undefined, native: VvcBlock | undefined,
+  paint: (x: number, y: number, w: number, h: number, color: string) => void) {
+  const { x, y, width, height } = block;
+  if (block.mode === 'inter' && native && !native[7] && native[6] === 0 && native[16].length > 1) {
+    let i = 0;
+    for (const run of native[16]) {
+      const color = run[1] >= 0 && run[5] >= 0 ? predictionColors.bi : predictionColors.uni;
+      for (let left = run[0]; left > 0;) {
+        const col = i % (width/4), n = Math.min(left, width/4-col);
+        paint(x+4*col, y+4*Math.floor(i/(width/4)), n*4, 4, color);
+        left -= n; i += n;
+      }
+    }
+    return;
+  }
+  if (block.mode === 'inter' && inter?.codec === 'hevc') {
+    const first = inter.recordAt(block);
+    if (first && (first.width < width || first.height < height)) {
+      for (let j=y; j<y+height; j+=4) for (let i=x; i<x+width; i+=4) {
+        const pu = inter.recordAt({x:i,y:j});
+        if (pu && pu.x===i && pu.y===j) paint(i,j,pu.width,pu.height,predictionColors[predictionType(block,inter,undefined,pu)]);
+      }
+      return;
+    }
+  }
+  paint(x,y,width,height,predictionColors[predictionType(block,inter,native)]);
 }
 
 export function blockColor(dimension: Dimension, key: string) {

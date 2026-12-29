@@ -2301,10 +2301,6 @@
     "source": "暂停后检查当前帧",
     "translation": "Pause to inspect this frame"
   },
-  "bitstream.predAffine": {
-    "source": "仿射",
-    "translation": "Affine"
-  },
   "bitstream.predBi": {
     "source": "双向",
     "translation": "Bi"
@@ -2316,10 +2312,6 @@
   "bitstream.predComponent": {
     "source": "预测分量",
     "translation": "Plane"
-  },
-  "bitstream.predDir": {
-    "source": "方向",
-    "translation": "Angular"
   },
   "bitstream.predInterOnlyHevcVvc": {
     "source": "仅 HEVC / VVC 导出帧间工具与 PU 明细",
@@ -2360,6 +2352,10 @@
   "bitstream.predPauseHint": {
     "source": "暂停后加载预测明细",
     "translation": "Pause to load prediction details"
+  },
+  "bitstream.predUni": {
+    "source": "单向",
+    "translation": "Uni"
   },
   "bitstream.predictionTypes": {
     "source": "预测类型",
@@ -2460,15 +2456,6 @@
   "bitstream.showTrackOverlay": {
     "source": "显示轨道 {slot} 的遮罩",
     "translation": "Show overlay for track {slot}",
-    "needsReview": false
-  },
-  "bitstream.sizeFill": {
-    "source": "按块尺寸填色",
-    "translation": "Color by block size"
-  },
-  "bitstream.sizeFillShort": {
-    "source": "尺寸填色",
-    "translation": "Size fill",
     "needsReview": false
   },
   "bitstream.skip": {
@@ -2942,10 +2929,6 @@
   "ctu.source": {
     "source": "数据来源",
     "translation": "Source"
-  },
-  "ctu.splitPu": {
-    "source": "分区帧间",
-    "translation": "Split inter"
   },
   "ctu.tuLegend": {
     "source": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0",
@@ -5113,6 +5096,54 @@
     "source": "等待文件稳定",
     "translation": "Waiting for file to settle"
   },
+  "stream.active": {
+    "source": "仅显示活动参考列表，不含完整 DPB 驻留状态",
+    "translation": "Active reference lists only. Full DPB occupancy is unavailable."
+  },
+  "stream.headers": {
+    "source": "头信息",
+    "translation": "Headers"
+  },
+  "stream.info": {
+    "source": "码流信息",
+    "translation": "Stream Info"
+  },
+  "stream.legend": {
+    "source": "图例",
+    "translation": "Legend"
+  },
+  "stream.mean": {
+    "source": "平均 QP",
+    "translation": "Mean QP"
+  },
+  "stream.motion": {
+    "source": "运动矢量",
+    "translation": "Motion vectors"
+  },
+  "stream.pause": {
+    "source": "请暂停后查看",
+    "translation": "Pause to inspect"
+  },
+  "stream.picture": {
+    "source": "图像信息",
+    "translation": "Picture Info"
+  },
+  "stream.read": {
+    "source": "分析当前帧",
+    "translation": "Analyze current picture"
+  },
+  "stream.retry": {
+    "source": "暂无数据，重试",
+    "translation": "No data. Retry"
+  },
+  "stream.type": {
+    "source": "帧类型",
+    "translation": "Frame type"
+  },
+  "stream.unknown": {
+    "source": "方向未知",
+    "translation": "Unknown direction"
+  },
   "sync.disconnectedKeepDrafts": {
     "source": "连接中断 · 本机草稿保留",
     "translation": "Disconnected · local drafts kept"
@@ -5336,6 +5367,10 @@
   "tracks.fileIntegrity": {
     "source": "文件完整性",
     "translation": "File integrity"
+  },
+  "tracks.fileRate": {
+    "source": "文件平均码率",
+    "translation": "Average file bitrate"
   },
   "tracks.fileSize": {
     "source": "大小",

@@ -1166,7 +1166,7 @@ try {
     const toggle=page.locator('#bitstream-ctu-grid');
     assert.equal(await toggle.getAttribute('aria-pressed'),'true','CTU edges start on');
     assert.deepEqual(await page.locator('#bitstream-display .bitstream-layer-buttons button').evaluateAll(items=>items.map(el=>el.id)),
-      ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-ctu-grid'], 'display groups the three independent block controls');
+      ['bitstream-boundaries', 'bitstream-ctu-grid'], 'display groups the two boundary controls');
     const requestsBeforeLabels=analysisRequests,positionBeforeLabels=await page.evaluate(()=>window.voidPlayer.getState().positionUs);
     for(const mode of ['qp','modes']) {
       await page.locator(`#bitstream-mode [data-mode="${mode}"]`).click();

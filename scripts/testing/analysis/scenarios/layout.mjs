@@ -341,7 +341,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.ok((await readOverlay()).visible > 0, 'boundaries alone draw pixels');
         await page.locator('#bitstream-boundaries').click();
         assert.deepEqual(await readOverlay(), { visible: 0, cyan: 0, checksum: 0 }, 'no fill and no boundaries leave a transparent canvas');
-        for (const fill of ['qp', 'modes', 'sizes']) {
+        for (const fill of ['qp', 'modes']) {
           await setMode(fill);
           assert.equal(await page.locator('#bitstream-boundaries').getAttribute('aria-pressed'), 'false', 'fill selection never enables boundaries');
           const filled = await readOverlay();
@@ -353,17 +353,15 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
           await page.locator('#bitstream-boundaries').click();
         }
         await setMode('none');
-        assert.deepEqual(await readOverlay(), { visible: 0, cyan: 0, checksum: 0 });
+        assert.ok((await readOverlay()).visible > 0, 'partition mode restores boundaries');
         const layerActions = page.locator('.bitstream-layer-buttons button:not([hidden])');
         assert.deepEqual(await layerActions.evaluateAll(buttons => buttons.map(button => button.id)),
-          ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-ctu-grid']);
+          ['bitstream-boundaries', 'bitstream-ctu-grid']);
         assert.ok(await layerActions.evaluateAll(buttons => {
           const [first, ...others] = buttons.map(button => button.getBoundingClientRect());
           return others.every(rect => Math.abs(rect.width - first.width) < 1 && Math.abs(rect.top - first.top) < 1);
         }), 'block display buttons share one equal-width row');
-        await page.locator('#bitstream-size-fill').press('Enter');
-        assert.equal(await page.locator('#bitstream-size-fill').getAttribute('aria-pressed'), 'true');
-        assert.ok((await readOverlay()).visible > 0, 'size fill is independently enabled by its button');
+        assert.equal(await page.locator('#bitstream-size-fill').count(), 0);
         await setMode('none');
         const drawer = page.locator('#analysis-overlay-panel #bitstream-frame-inspector');
         const display = page.locator('#bitstream-show-display'), frameToggle = page.locator('#bitstream-inspect-frame');
@@ -419,10 +417,10 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
             `switching modes with both fold states unchanged animates the legend height: ${JSON.stringify(resize)}`);
           await setMode('none');
         }
-        assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','树深度','编码大小','质量劣化']);
-        assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').isDisabled(), 'AVC macroblocks have no tree depth');
+        assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','编码大小','质量劣化']);
+        assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').count() === 0, 'no tree depth overlay');
         await setMode('modes');
-        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','帧间','跳过']);
+        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','单向','双向','跳过','帧间','IBC']);
         await fold(frameToggle, true);
         await chooseTrack('A');
         assert.equal(await drawer.locator('select, input[type="checkbox"]').count(), 0, 'uses project menus and exports details by default');
@@ -430,7 +428,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.ok(await page.locator('#bitstream-display').isHidden());
         assert.ok(await drawer.locator('[data-readings]').isHidden(), 'prediction has its own statistics');
         const predictionLabels = await drawer.locator('[data-bins] button > :first-child').allTextContents();
-        assert.ok(predictionLabels.length && predictionLabels.every(name => ['帧内','帧间','跳过'].includes(name)));
+        assert.ok(predictionLabels.length && predictionLabels.every(name => ['帧内','单向','双向','跳过','帧间','IBC'].includes(name)));
         const predictionColors = await readOverlay();
         await fold(frameToggle, false);
         assert.deepEqual(await readOverlay(), predictionColors, 'folding both sections preserves the prediction overlay');

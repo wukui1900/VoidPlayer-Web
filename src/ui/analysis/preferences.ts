@@ -23,7 +23,7 @@ function migrateLayoutMode(raw: unknown): AnalysisPreferences['layoutMode'] {
 function sanitizeAnalysisPreferences(p: Partial<AnalysisPreferences> & { layoutMode?: unknown }, fallback: AnalysisPreferences): AnalysisPreferences {
   const diagrams = Array.isArray(p.diagrams) ? ANALYSIS_DIAGRAMS.filter(value => p.diagrams!.includes(value)) : undefined;
   return {
-    ...fallback,
+    ...fallback, diagrams: undefined,
     loadMetrics: Array.isArray(p.loadMetrics) ? ['bitrate', 'qp'].filter(value=>p.loadMetrics!.includes(value as 'bitrate'|'qp')) as ('bitrate'|'qp')[] : ['bitrate'],
     ...(diagrams ? { diagrams } : {}),
     showBitrate: diagrams ? diagrams.includes('bitrate') : typeof p.showBitrate === 'boolean' ? p.showBitrate : fallback.showBitrate,
@@ -38,7 +38,7 @@ function sanitizeAnalysisPreferences(p: Partial<AnalysisPreferences> & { layoutM
 export function loadAnalysisPreferences(): AnalysisPreferences {
   const fallback: AnalysisPreferences = {
     // 多轨主体色恒为轨道色（与曲线对应），关键用顶端菱形/K 标记，不再按类型填色。
-    showBitrate: true, showSize: true, loadMetrics: ['bitrate'],
+    diagrams: ['size', 'references'], showBitrate: false, showSize: true, loadMetrics: ['bitrate'],
     axis: 'pts', windowUs: DEFAULT_BITRATE_WINDOW_US, layoutMode: 'merged',
     selected: [],
   };

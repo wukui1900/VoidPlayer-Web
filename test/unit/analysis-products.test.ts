@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AnalysisResult } from '../../shared/analysis/bitstream/contract.ts';
 import { OwnedBlocks, packLegacy, summaryOf, legacyOf, encodeProduct, decodeProduct, validateProduct, validateRecords, PRODUCT_LIMIT } from '../../shared/analysis/bitstream/products.ts';
-import { blockColor, qpGradient, summarizeBlocks } from '../../src/ui/analysis/picture-overlay/block-display.ts';
+import { predictionType, blockColor, qpGradient, summarizeBlocks } from '../../src/ui/analysis/picture-overlay/block-display.ts';
 import { DiagramStore } from '../../shared/analysis/bitstream/diagrams.ts';
 const result = (): AnalysisResult => ({
   schema: 1,
@@ -72,8 +72,8 @@ test('CTU grid requires an unambiguous SPS for this picture and never draws on A
   assert.equal(pictureCtuSize(frame), 128);
   parameterSets.push({ ...sps, id: 1, ctuSize: 64 });
   assert.equal(pictureCtuSize(frame), undefined);
-  assert.deepEqual(['intra', 'inter', 'skip', 'merge', 'ibc', 'split'].map(key => blockColor('modes', key)),
-    ['#00a0ff', '#ff0000', '#00ff00', '#00ffa0', '#ff00ff', '#ffc800']);
+  assert.deepEqual(['intra', 'uni', 'bi', 'skip'].map(key => blockColor('modes', key)),
+    ['#ff0000', '#99d7ff', '#a6efb0', 'transparent']);
 });
 
 test('coverage across 32-cell word boundaries detects overlap and holes even in unsorted rows', () => {
@@ -666,4 +666,14 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   }
   assert.throws(() => parseTrace(JSON.stringify({ ...trace, alf: [] }), frame));
   assert.throws(() => parseTrace(JSON.stringify({ ...trace, schema: 'hevc-ctu-1' }), frame));
+});
+
+test('VVC direction follows the selected motion cell and skip takes precedence', () => {
+  const block = { ...result().blocks[0], x:0, y:0, width:8, height:4, mode:'inter' as const };
+  const row: import('../../shared/analysis/bitstream/vvc-blocks.ts').VvcBlock =
+    [0,0,8,4,20,0,0,0,1,0,-1,0,0,0,'',[],[[1,-1,0,0,0,0,1,8,0],[1,0,2,0,0,0,1,8,0]]];
+  assert.equal(predictionType(block,null,row,{x:1,y:1}), 'uni');
+  assert.equal(predictionType(block,null,row,{x:5,y:1}), 'bi');
+  assert.equal(predictionType({...block,mode:'skip'},null,row), 'skip');
+  assert.equal(predictionType(block), 'inter');
 });

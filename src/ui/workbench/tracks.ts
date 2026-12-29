@@ -290,6 +290,7 @@ export function createTracksPane(shared: WorkbenchShared) {
         const title = text('h3', t(msg('tracks.track', '轨道 {p0}'), { p0: selected.slot })); title.dataset.inspectorTitle = '';
         const file = document.createElement('dl'); file.dataset.fileProperties = '';
         file.append(propertyRow(t(msg('tracks.fileSize', '大小')), text('dd', sizeText(selected.size))));
+        if (selected.durationUs > 0 && selected.indexState !== "building") file.append(propertyRow(t(msg("tracks.fileRate", "文件平均码率")), text("dd", (selected.size * 8 / selected.durationUs).toFixed(2) + " Mbps")));
         beforeFeatures.append(title, file);
         for (const group of propertyGroups(selected, state)) {
           const section = document.createElement('section'); section.dataset.metadataGroup = group.id;

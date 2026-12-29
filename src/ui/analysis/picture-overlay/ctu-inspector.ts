@@ -5,7 +5,7 @@ import { ctuAt, parseTrace, type SaoTrace } from '../../../../shared/analysis/bi
 import { describeIntraRecord, describeInterRecord, intraDirectionVector, type IntraFrame } from './prediction-model.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import { msg, t } from '../../../i18n.ts';
-import { predictionType, predictionColors } from './block-display.ts';
+import { predictionType, predictionRegions, predictionColors } from './block-display.ts';
 import { pictureCtuSize, colors, types, component, drawCtuGrid, depthColors, vvcLayers, type CtuLayer } from './ctu-grid.ts';
 
 const fmt = (record: object) => Object.entries(record).filter(([, v]) => v !== undefined)
@@ -187,8 +187,10 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.lineWidth = 1 / scale;
     for (const block of frame.blocks) {
       if (block.x < view.x || block.y < view.y || block.x >= view.x + view.width || block.y >= view.y + view.height) continue;
-      ctx.fillStyle = predictionColors[predictionType(block, inter)];
-      ctx.fillRect(block.x, block.y, block.width, block.height);
+      predictionRegions(block, inter, native.get(block.y*frame.width+block.x), (x,y,w,h,color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x,y,w,h);
+      });
       ctx.strokeStyle = '#152334';
       ctx.strokeRect(block.x, block.y, block.width, block.height);
     }
@@ -210,7 +212,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     const refs = frame.references;
     const row = native.get(b.y * frame.width + b.x);
     const detail = row && vvcDetail(row, point);
-    const type = detail?.mode === 'IBC' ? 'ibc' : detail?.merge && !detail.skip ? 'merge' : predictionType(b, inter);
+    const type = predictionType(b, inter, row, point);
     const unit = frame.codec === 'h264' ? 'MB' : 'CU';
     const qp = b.qp ?? row?.[4] ?? '—';
     const chip = document.createElement('i');
@@ -243,7 +245,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         ctx.strokeRect(motion.x, motion.y, 4, 4);
         for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
           group(location + ' · L' + i + '[' + mv.index + ']', { POC: mv.poc, MV: '(' + mv.dx + ', ' + mv.dy + ') px' });
-          arrow(mv.dx, mv.dy, i ? '#0066ff' : '#ff0000', { x: motion.x, y: motion.y, width: 4, height: 4 });
+          arrow(mv.dx, mv.dy, i ? '#0066ff' : '#ff0000', b);
         }
       }
     }
@@ -335,7 +337,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       status.append(tag);
     });
     else for (const [label, color] of Object.entries(predictionColors)) {
-      if (label === 'split' && frame.codec !== 'hevc' || (label === 'merge' || label === 'ibc') && !vvc) continue;
+      if (label === 'ibc' && !vvc) continue;
       const dot = document.createElement('i');
       dot.style.background = color;
       status.append(dot, label === 'ibc' ? 'IBC' : label);

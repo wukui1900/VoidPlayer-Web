@@ -4,10 +4,7 @@ import { codedToViewport } from './geometry.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import {
   gpmSplitSegment,
-  interCategoryColor,
-  interVisualCategory,
   intraCategory,
-  intraCategoryColor,
   intraDirectionVector,
 } from './prediction-model.ts';
 import type { IntraFrame, IntraRecord, PredictionPlane } from './prediction-model.ts';
@@ -50,7 +47,7 @@ export function drawPredictionIntraLayer(
   g: PresentationGeometry,
   rect: Rect,
   boundaries: boolean,
-  hasHighlight: boolean,
+  _hasHighlight: boolean,
 ) {
   const records = intra.records(options.plane);
   if (!records.length) return;
@@ -68,10 +65,6 @@ export function drawPredictionIntraLayer(
     const { x, y, w, h } = projectRect(r.x, r.y, r.width, r.height, token, g);
     if (!visible(x, y, w, h, rect, g)) continue;
     const cat = intraCategory(intra.codec, r);
-    if (!hasHighlight) {
-      ctx.fillStyle = intraCategoryColor(cat);
-      ctx.fillRect(x, y, w, h);
-    }
     if (boundaries) edgePath.rect(x, y, w, h);
 
     // VVC ISP internal strip lines (2 strips for 4x8/8x4, 4 strips for larger blocks).
@@ -201,11 +194,11 @@ function strokeVectors(ctx: CanvasRenderingContext2D, vectors: readonly VectorAr
     const dx = v.tx - v.ox, dy = v.ty - v.oy, len = Math.hypot(dx, dy);
     dots.moveTo(v.ox + 1.8, v.oy);
     dots.arc(v.ox, v.oy, 1.8, 0, Math.PI * 2);
-    if (len < 1.5) continue;
+    if (!len) continue;
     hasShafts = true;
     shafts.moveTo(v.ox, v.oy);
     shafts.lineTo(v.tx, v.ty);
-    if (len >= 5) {
+    {
       hasHeads = true;
       const ux = dx / len, uy = dy / len;
       const headLen = Math.min(6.5, len * 0.42), headW = headLen * 0.5;
@@ -239,7 +232,7 @@ export function drawPredictionInterLayer(
   g: PresentationGeometry,
   rect: Rect,
   boundaries: boolean,
-  hasHighlight: boolean,
+  _hasHighlight: boolean,
 ) {
   const records = inter.allRecords();
   if (!records.length) return;
@@ -259,11 +252,6 @@ export function drawPredictionInterLayer(
     const { x, y, w, h } = projectRect(r.x, r.y, r.width, r.height, token, g);
     const inView = visible(x, y, w, h, rect, g);
     if (inView) {
-      if (drawTools && !hasHighlight) {
-        const cat = interVisualCategory(inter.codec, r);
-        ctx.fillStyle = interCategoryColor(cat);
-        ctx.fillRect(x, y, w, h);
-      }
       if (boundaries && (drawTools || drawL0 || drawL1)) {
         puEdges.rect(x, y, w, h);
       }
@@ -282,13 +270,13 @@ export function drawPredictionInterLayer(
       const origin = codedToViewport(cx, cy, token, g);
       const originNear = origin.x >= left && origin.x <= right && origin.y >= top && origin.y <= bottom;
       if (drawL0 && r.l0) {
-        const target = codedToViewport(cx + r.l0.x / 4, cy + r.l0.y / 4, token, g);
+        const target = codedToViewport(cx + r.l0.x / r.l0.denominator, cy + r.l0.y / r.l0.denominator, token, g);
         if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
           l0Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
         }
       }
       if (drawL1 && r.l1) {
-        const target = codedToViewport(cx + r.l1.x / 4, cy + r.l1.y / 4, token, g);
+        const target = codedToViewport(cx + r.l1.x / r.l1.denominator, cy + r.l1.y / r.l1.denominator, token, g);
         if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
           l1Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
         }

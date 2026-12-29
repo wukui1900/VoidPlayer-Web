@@ -288,6 +288,7 @@ function drawGlyphs(
   const colorBySlot = new Map(model.tracks.map(t => [t.slot, t.color]));
   const clipY = (r: { y: number; h: number }) => r.y >= row.y - 0.5 && r.y <= row.y + row.h + 0.5;
   void clipY;
+  let labelEnd = -Infinity;
   for (const g of model.sampleGlyphs ?? []) {
     if (g.rect.y + g.rect.height < row.y || g.rect.y > row.y + row.h) continue;
     const slotColor = colorBySlot.get(g.slot) ?? '#888';
@@ -297,6 +298,17 @@ function drawGlyphs(
     ctx.fillRect(g.rect.x, g.rect.y, g.rect.width, g.rect.height);
     if (g.key === true) {
       drawKeyMarker(ctx, model, g.rect.x + g.rect.width / 2, g.rect.y);
+    }
+    const cx = g.rect.x + g.rect.width / 2;
+    if (g.frameType && cx >= labelEnd && g.rect.y >= row.y + 13) {
+      ctx.save();
+      ctx.font = 'bold 11px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = model.colors.axisText;
+      ctx.fillText(g.frameType, cx, g.rect.y - (g.key ? 5 : 1));
+      ctx.restore();
+      labelEnd = cx + 11;
     }
     if (g.stackedCount > 1) {
       ctx.fillStyle = model.colors.axisText;

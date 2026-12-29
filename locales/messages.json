@@ -2464,10 +2464,6 @@
     "source": "暂停后检查当前帧",
     "params": {}
   },
-  "bitstream.predAffine": {
-    "source": "仿射",
-    "params": {}
-  },
   "bitstream.predBi": {
     "source": "双向",
     "params": {}
@@ -2478,10 +2474,6 @@
   },
   "bitstream.predComponent": {
     "source": "预测分量",
-    "params": {}
-  },
-  "bitstream.predDir": {
-    "source": "方向",
     "params": {}
   },
   "bitstream.predInterOnlyHevcVvc": {
@@ -2522,6 +2514,10 @@
   },
   "bitstream.predPauseHint": {
     "source": "暂停后加载预测明细",
+    "params": {}
+  },
+  "bitstream.predUni": {
+    "source": "单向",
     "params": {}
   },
   "bitstream.predictionTypes": {
@@ -2609,14 +2605,6 @@
     "params": {
       "slot": "string | number"
     }
-  },
-  "bitstream.sizeFill": {
-    "source": "按块尺寸填色",
-    "params": {}
-  },
-  "bitstream.sizeFillShort": {
-    "source": "尺寸填色",
-    "params": {}
   },
   "bitstream.skip": {
     "source": "跳过",
@@ -3086,10 +3074,6 @@
   },
   "ctu.source": {
     "source": "数据来源",
-    "params": {}
-  },
-  "ctu.splitPu": {
-    "source": "分区帧间",
     "params": {}
   },
   "ctu.tuLegend": {
@@ -5421,6 +5405,54 @@
     "source": "等待文件稳定",
     "params": {}
   },
+  "stream.active": {
+    "source": "仅显示活动参考列表，不含完整 DPB 驻留状态",
+    "params": {}
+  },
+  "stream.headers": {
+    "source": "头信息",
+    "params": {}
+  },
+  "stream.info": {
+    "source": "码流信息",
+    "params": {}
+  },
+  "stream.legend": {
+    "source": "图例",
+    "params": {}
+  },
+  "stream.mean": {
+    "source": "平均 QP",
+    "params": {}
+  },
+  "stream.motion": {
+    "source": "运动矢量",
+    "params": {}
+  },
+  "stream.pause": {
+    "source": "请暂停后查看",
+    "params": {}
+  },
+  "stream.picture": {
+    "source": "图像信息",
+    "params": {}
+  },
+  "stream.read": {
+    "source": "分析当前帧",
+    "params": {}
+  },
+  "stream.retry": {
+    "source": "暂无数据，重试",
+    "params": {}
+  },
+  "stream.type": {
+    "source": "帧类型",
+    "params": {}
+  },
+  "stream.unknown": {
+    "source": "方向未知",
+    "params": {}
+  },
   "sync.disconnectedKeepDrafts": {
     "source": "连接中断 · 本机草稿保留",
     "params": {}
@@ -5653,6 +5685,10 @@
   },
   "tracks.fileIntegrity": {
     "source": "文件完整性",
+    "params": {}
+  },
+  "tracks.fileRate": {
+    "source": "文件平均码率",
     "params": {}
   },
   "tracks.fileSize": {

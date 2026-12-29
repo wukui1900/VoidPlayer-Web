@@ -629,7 +629,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     return { startUs, endUs, axis: prefs.axis };
   }
   function automaticWindows() {
-    if (signal.aborted || !open || !([...diagrams].some(mode => mode !== 'bitrate' && mode !== 'size') || diagrams.has('bitrate') && loadMetrics.has('qp'))) return [];
+    if (signal.aborted || !open || !([...diagrams].some(mode => mode !== 'bitrate') || diagrams.has('bitrate') && loadMetrics.has('qp'))) return [];
     return selectedTracks().flatMap(track => {
       const window = visibleAnalysisWindow(track.slot);
       const identity = `${track.mediaId}:${track.sourceGen}:${JSON.stringify(window)}`, state = session.getBitstreamAnalysisState(track.slot);
@@ -689,7 +689,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     }
     refreshDeep(); queueAutomaticStreams();
     if (open) renderSharedAxis();
-    if(open && prefs.showBitrate && loadMetrics.has('qp')) requestRender();
+    if (open && (prefs.showSize || prefs.showBitrate && loadMetrics.has('qp'))) requestRender();
   }
 
   // ---- 工具条：静态控件一次装配，动态部分（轨道、菜单标签）按需刷新 ----
@@ -841,6 +841,19 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     const model=buildAnalysisModel({ sel: selectedTracks(), results, prefs, range: viewRange(), width: plotWidthCss(),
       availableHeight: body.clientHeight, compact: true, showTimeAxis: !!sharedAxisHost.hidden, slotColors, colors, rubber });
     if(!model)return null;
+    if (prefs.showSize && model.sampleGlyphs?.length) for (const track of model.tracks) {
+      const data = qpChart(track.slot as Slot);
+      if (!data || data.aggregated) continue;
+      const types = new Map<number,string | undefined>();
+      for (const p of data.pictures) {
+        const at = diagramTime(p, prefs.axis);
+        if (at == null) continue;
+        const key = Math.round(at + data.offsetUs - data.firstPtsUs);
+        types.set(key, types.has(key) ? undefined : p.references?.frameType);
+      }
+      for (const g of model.sampleGlyphs) if (g.slot === track.slot && g.stackedCount === 1)
+        g.frameType = types.get(Math.round(g.axisUs));
+    }
     model.loadMetrics=[...loadMetrics]; model.qpMax=51;
     if(prefs.showBitrate && loadMetrics.has('qp')) {
       let available=false;

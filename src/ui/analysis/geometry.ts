@@ -8,6 +8,7 @@ import type { TimeGroup } from '../../../shared/analysis/metadata/grouping.ts';
 export interface Rect { x: number; y: number; width: number; height: number }
 
 export interface SampleGlyph {
+  frameType?: string;
   kind: 'sample';
   slot: Slot;
   mediaId: string;
@@ -241,7 +242,7 @@ export function layoutMergedSamples(
     if (!media) return;
     if (m.axisUs < viewStart || m.axisUs > viewEnd) return;
     const laneXRaw = cellLeftRaw + lane * laneW;
-    const h = barHeight(rowH, m.sizeBytes ?? 0, yMaxSize, scale);
+    const h = barHeight(rowH > 32 ? rowH-14 : rowH, m.sizeBytes ?? 0, yMaxSize, scale);
     const barW = barWidth;
     const xRaw = laneXRaw + (laneW - barW) / 2;
     const clipped = clipX(xRaw, barW, plotLeft, plotRight);
@@ -282,7 +283,7 @@ export function layoutMergedSamples(
         const subW = laneVis.w / visible.length;
         if (subW >= 1.5) {
           visible.forEach((m, k) => {
-            const h = barHeight(rowH, m.sizeBytes ?? 0, yMaxSize, scale);
+            const h = barHeight(rowH > 32 ? rowH-14 : rowH, m.sizeBytes ?? 0, yMaxSize, scale);
             const barW = chartBarWidth(subW);
             const bx = laneVis.x + k * subW + (subW - barW) / 2;
             const clipped = clipX(bx, barW, plotLeft, plotRight);
@@ -299,7 +300,7 @@ export function layoutMergedSamples(
           });
         } else {
           const primary = [...visible].sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0))[0];
-          const h = barHeight(rowH, primary.sizeBytes ?? 0, yMaxSize, scale);
+          const h = barHeight(rowH > 32 ? rowH-14 : rowH, primary.sizeBytes ?? 0, yMaxSize, scale);
           const clipped = clipX(laneXRaw + (laneW - barWidth) / 2, barWidth, plotLeft, plotRight);
           if (!clipped) continue;
           const laneClip = clipX(laneXRaw, laneW, plotLeft, plotRight);
