@@ -3004,6 +3004,14 @@
     "source": "关闭检查器",
     "params": {}
   },
+  "ctu.coverage": {
+    "source": "QP 像素覆盖",
+    "params": {}
+  },
+  "ctu.density": {
+    "source": "估算 bit/像素",
+    "params": {}
+  },
   "ctu.depth": {
     "source": "深度",
     "params": {}
@@ -3036,12 +3044,20 @@
     "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
     "params": {}
   },
+  "ctu.jump": {
+    "source": "定位",
+    "params": {}
+  },
   "ctu.loading": {
     "source": "正在读取预测明细…",
     "params": {}
   },
   "ctu.mvLegend": {
     "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
+    "params": {}
+  },
+  "ctu.neighbors": {
+    "source": "点击选块，方向键跳到相邻块",
     "params": {}
   },
   "ctu.noPu": {
@@ -3062,6 +3078,10 @@
   },
   "ctu.selected": {
     "source": "选中块",
+    "params": {}
+  },
+  "ctu.share": {
+    "source": "CTU 码量占比",
     "params": {}
   },
   "ctu.source": {

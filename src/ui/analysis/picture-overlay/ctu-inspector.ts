@@ -1,4 +1,4 @@
-import { vvcDetail } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
+import { vvcDetail, type VvcBlock } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
 import { ctuAt, parseTrace, type SaoTrace } from '../../../../shared/analysis/bitstream/ctu.ts';
@@ -16,9 +16,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   const sidebar = document.createElement('aside');
   sidebar.className = 'ctu-inspector';
   sidebar.innerHTML = `<header><strong></strong><button type="button">×</button></header>
-    <section><div class="ctu-summary" aria-live="polite"></div><nav><button type="button">CTU</button><button type="button">+</button>
+    <section><div class="ctu-summary" aria-live="polite"></div>
+    <form class="ctu-jump"><label>X <input type="number" min="0" required></label><label>Y <input type="number" min="0" required></label><button type="submit"></button></form>
+    <nav><button type="button">CTU</button><button type="button">+</button>
     <select><option>CU</option><option>SAO Y</option><option>SAO Cb</option><option>SAO Cr</option></select>
-    </nav><canvas></canvas><output></output><small></small><div class="vvdec-state" role="status"></div><div class="ctu-fields"></div><nav><button type="button">JSON ↓</button><label>SAO JSON ↑<input type="file" accept=".json" hidden></label><button type="button"></button><button type="button"></button></nav>
+    </nav><canvas tabindex="0"></canvas><output></output><small></small><div class="vvdec-state" role="status"></div><div class="ctu-fields"></div><nav><button type="button">JSON ↓</button><label>SAO JSON ↑<input type="file" accept=".json" hidden></label><button type="button"></button><button type="button"></button></nav>
     <details hidden><summary></summary><pre></pre></details><div class="ctu-syntax"></div></section>`;
   const canvas = sidebar.querySelector('canvas')!;
   const ctx = canvas.getContext('2d')!;
@@ -26,8 +28,28 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   const summary = sidebar.querySelector('.ctu-summary')!;
   const fields = sidebar.querySelector('.ctu-fields')!;
   const tree = sidebar.querySelector('.ctu-syntax')!;
-  const [close, grid, zoom, save, overlay, clear] = sidebar.querySelectorAll('button');
-  const file = sidebar.querySelector('input')!;
+  const [close, jump, grid, zoom, save, overlay, clear] = sidebar.querySelectorAll('button');
+  const file = sidebar.querySelector<HTMLInputElement>('input[type=file]')!;
+  const form = sidebar.querySelector('form')!;
+  const [xInput, yInput] = form.querySelectorAll('input');
+  xInput.max = String(frame.width - 1);
+  yInput.max = String(frame.height - 1);
+  jump.textContent = t(msg('ctu.jump', '定位'));
+  canvas.title = t(msg('ctu.neighbors', '点击选块，方向键跳到相邻块'));
+  canvas.setAttribute('aria-label', canvas.title);
+  form.onsubmit = e => {
+    e.preventDefault();
+    point = { x: xInput.valueAsNumber, y: yInput.valueAsNumber };
+    draw();
+    canvas.focus();
+  };
+  layerActions();
+  function layerActions() {
+    const actions = document.createElement('nav');
+    actions.className = 'ctu-actions';
+    actions.append(overlay, clear);
+    canvas.after(actions);
+  }
   const layer = sidebar.querySelector('select')!;
   const vvc = frame.codec === 'vvc';
   if (vvc) {
@@ -40,6 +62,9 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   let size = pictureCtuSize(frame, features);
   let point = initial, showGrid = true, focus = !!size;
   let trace = previous?.trace;
+  let indexed: SaoTrace | undefined;
+  const native = new Map<number, VvcBlock>();
+  let lastIndex = -1;
   if (previous) { size = previous.size; layer.selectedIndex = previous.plane; showGrid = previous.grid; }
   let complete = false;
   let intra: IntraFrame | undefined, inter: InterFrame | undefined;
@@ -117,8 +142,38 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     const index = frame.blocks.findIndex(r => point.x >= r.x && point.y >= r.y && point.x < r.x+r.width && point.y < r.y+r.height);
     const b = frame.blocks[index];
     if (!b) return;
-    select(b);
-    const ctu = size ? ctuAt(frame, size, point.x, point.y) : null;
+    if (indexed !== trace) {
+      indexed = trace;
+      native.clear();
+      if (trace?.schema === 'vvc-ctu-1') {
+        for (const row of trace.blocks) native.set(row[1] * frame.width + row[0], row);
+      }
+    }
+    if (!form.contains(document.activeElement)) {
+      xInput.value = String(Math.floor(point.x));
+      yInput.value = String(Math.floor(point.y));
+    }
+    canvas.onkeydown = event => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const next = { x: Math.floor(point.x), y: Math.floor(point.y) };
+      switch (event.key) {
+        case 'ArrowLeft': next.x = b.x - 1; break;
+        case 'ArrowRight': next.x = b.x + b.width; break;
+        case 'ArrowUp': next.y = b.y - 1; break;
+        case 'ArrowDown': next.y = b.y + b.height; break;
+        default: return;
+      }
+      event.stopPropagation();
+      event.preventDefault();
+      if (next.x < 0 || next.y < 0 || next.x >= frame.width || next.y >= frame.height) return;
+      point = next;
+      draw();
+    };
+    if (index !== lastIndex) {
+      lastIndex = index;
+      select(b);
+    }
+    const ctu = size ? ctuAt(frame, size, point.x, point.y, native) : null;
     view = focus && ctu ? { x: ctu.col * ctu.size, y: ctu.row * ctu.size, width: ctu.size, height: ctu.size }
       : { x: 0, y: 0, width: frame.width, height: frame.height };
     const scale = Math.min(720 / view.width, 540 / view.height);
@@ -153,8 +208,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.strokeStyle = '#ffda52';
     ctx.strokeRect(b.x, b.y, b.width, b.height);
     const refs = frame.references;
-    const native = trace?.schema === 'vvc-ctu-1' ? trace : null;
-    const row = native?.blocks.find(([x, y]) => x === b.x && y === b.y);
+    const row = native.get(b.y * frame.width + b.x);
     const detail = row && vvcDetail(row, point);
     const type = detail?.mode === 'IBC' ? 'ibc' : detail?.merge && !detail.skip ? 'merge' : predictionType(b, inter);
     const unit = frame.codec === 'h264' ? 'MB' : 'CU';
@@ -169,6 +223,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       CTU: ctu ? '#' + ctu.address + '  (' + ctu.col + ', ' + ctu.row + ')' : undefined,
       [vvc ? 'QT' : t(msg('ctu.depth', '深度'))]: b.depth,
       [t(msg('ctu.bits', '估算比特'))]: b.bits,
+      [t(msg('ctu.density', '估算 bit/像素'))]: b.bits === undefined ? undefined : (b.bits / (b.width * b.height)).toFixed(3),
+      [t(msg('ctu.share', 'CTU 码量占比'))]: b.bits !== undefined && ctu?.estimatedBits ?
+        (100 * b.bits / ctu.estimatedBits).toFixed(1) + '%' : undefined,
+      'ΔQP · CTU': typeof qp === 'number' && ctu && ctu.meanQP !== null && ctu.qpPixels === ctu.pixels ?
+        (qp - ctu.meanQP).toFixed(2) : undefined,
       [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? 'VVdeC 3.0 + WASM' : 'libde265 + WASM') : 'WASM',
     });
     if (detail) {
@@ -233,6 +292,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       t(msg('ctu.loading', '正在读取预测明细…')));
     if (ctu) group('CTU #' + ctu.address + ' · ' + ctu.size + '×' + ctu.size, {
       CU: ctu.count, Intra: ctu.intra, Inter: ctu.inter, Skip: ctu.skip, 'QP μ': ctu.meanQP,
+      'QP min – max': ctu.minQP === null ? null : ctu.minQP + ' – ' + ctu.maxQP,
+      [t(msg('ctu.coverage', 'QP 像素覆盖'))]: ctu.qpPixels + ' / ' + ctu.pixels,
       [t(msg('ctu.bits', '估算比特'))]: ctu.estimatedBits,
     });
     const cell = ctu && trace?.cells[ctu.address];
@@ -245,8 +306,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       }
       group('SAO · Merge ' + ['—', '←', '↑'][cell[0]], sao);
     }
-    if (ctu && native) {
-      const [Y, Cb, Cr, filter] = native.alf[ctu.address];
+    if (ctu && trace?.schema === 'vvc-ctu-1') {
+      const [Y, Cb, Cr, filter] = trace.alf[ctu.address];
       group('ALF', { Y, Cb, Cr, filter: Y ? filter : null });
     }
     group(t(msg('ctu.frame', '当前帧')) + ' · AU ' + frame.picture.au, {
@@ -254,6 +315,14 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       'QP μ': frame.qp.mean?.toFixed(2) ?? null, [unit]: frame.blocks.length,
       ...Object.fromEntries([0, 1].map(i => ['L' + i, refs?.edges.filter(e => e.list === i).map(e => 'AU ' + e.au).join(', ') || undefined])),
     });
+    // TU outlines may coincide with the entire CU. Keep the selected pixel visible.
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 6 / scale, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffda52';
+    ctx.fill();
+    ctx.lineWidth = 2 / scale;
+    ctx.strokeStyle = '#14191e';
+    ctx.stroke();
     status.replaceChildren();
     const legend = plane === 7 ? depthColors.map((_, i) => 'MTT ' + i + (i === 5 ? '+' : '')) : types;
     if (plane === 4) status.textContent = t(msg('ctu.tuLegend', '黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0'));

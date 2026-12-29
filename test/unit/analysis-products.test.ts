@@ -577,9 +577,20 @@ test('CTU addresses use the coded stride and QP is area-weighted, including clip
   ];
   assert.deepEqual(ctuAt(frame, 16, 8, 19), {
     address: 2, col: 0, row: 1, size: 16, count: 2, intra: 0, inter: 1, skip: 1, meanQP: 23, estimatedBits: 16,
+    pixels: 64, qpPixels: 64, minQP: 20, maxQP: 24,
   });
   const last = ctuAt(frame, 16, 16, 16);
   assert.equal(last.address, 3);
+  assert.equal(last.qpPixels, 0);
+  frame.blocks[1].qp = null;
+  const partial = ctuAt(frame, 16, 8, 19);
+  assert.equal(partial.qpPixels / partial.pixels, .25);
+  assert.equal(partial.meanQP, 20);
+  const native: VvcBlock = [4, 16, 12, 4, -4, 0, 0, 0, 0, 0, -1, 0, 0, 0, '', [], []];
+  const full = ctuAt(frame, 16, 8, 19, new Map([[324, native]]));
+  assert.equal(full.meanQP, 2);
+  assert.equal(full.minQP, -4);
+  assert.equal(full.qpPixels, full.pixels);
   assert.equal(last.meanQP, null);
   assert.equal(last.estimatedBits, null);
 });

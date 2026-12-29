@@ -21,9 +21,11 @@ export function sliceInfo(codec: ReadonlyAnalysisResult['codec'], n: NaluRecord,
   } catch { return; }
 }
 
-export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y: number) {
+export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y: number,
+  native?: ReadonlyMap<number, VvcData['blocks'][number]>) {
   const col = Math.floor(x / size), row = Math.floor(y / size);
   const address = row * Math.ceil(frame.width / size) + col;
+  let pixels = 0, min = Infinity, max = -Infinity;
   let samples = 0, sum = 0, count = 0, bits = 0, known = true;
   const modes = { intra: 0, inter: 0, skip: 0 };
   for (const b of frame.blocks) {
@@ -32,12 +34,17 @@ export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y:
     modes[b.mode]++;
     if (b.bits === undefined) known = false;
     else bits += b.bits;
-    if (b.qp !== null) {
+    pixels += b.width * b.height;
+    const qp = b.qp ?? native?.get(b.y * frame.width + b.x)?.[4];
+    if (qp !== undefined) {
       samples += b.width * b.height;
-      sum += b.qp * b.width * b.height;
+      sum += qp * b.width * b.height;
+      min = Math.min(min, qp);
+      max = Math.max(max, qp);
     }
   }
   return { address, col, row, size, count, ...modes, meanQP: samples ? +(sum / samples).toFixed(2) : null,
+    pixels, qpPixels: samples, minQP: samples ? min : null, maxQP: samples ? max : null,
     estimatedBits: known ? bits : null };
 }
 

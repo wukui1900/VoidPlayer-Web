@@ -2859,6 +2859,14 @@
     "source": "关闭检查器",
     "translation": "Close inspector"
   },
+  "ctu.coverage": {
+    "source": "QP 像素覆盖",
+    "translation": "QP pixel coverage"
+  },
+  "ctu.density": {
+    "source": "估算 bit/像素",
+    "translation": "Est. bits/pixel"
+  },
   "ctu.depth": {
     "source": "深度",
     "translation": "Depth"
@@ -2891,6 +2899,10 @@
     "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
     "translation": "Import failed. Check the HEVC source, AU and trace (8 MiB limit)."
   },
+  "ctu.jump": {
+    "source": "定位",
+    "translation": "Go"
+  },
   "ctu.loading": {
     "source": "正在读取预测明细…",
     "translation": "Loading prediction details…"
@@ -2898,6 +2910,10 @@
   "ctu.mvLegend": {
     "source": "箭头按相同运动信息的连续区域抽样，点击查看 4×4 子块的实际位移。",
     "translation": "Arrows sample runs of identical motion. Click to inspect the exact 4×4 displacement."
+  },
+  "ctu.neighbors": {
+    "source": "点击选块，方向键跳到相邻块",
+    "translation": "Click to select. Use arrow keys to move to adjacent blocks."
   },
   "ctu.noPu": {
     "source": "当前块没有可用的预测明细",
@@ -2918,6 +2934,10 @@
   "ctu.selected": {
     "source": "选中块",
     "translation": "Selected block"
+  },
+  "ctu.share": {
+    "source": "CTU 码量占比",
+    "translation": "CTU bit share"
   },
   "ctu.source": {
     "source": "数据来源",
