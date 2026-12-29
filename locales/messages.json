@@ -2256,10 +2256,6 @@
     "source": "块数",
     "params": {}
   },
-  "bitstream.blockLabels": {
-    "source": "块内文字",
-    "params": {}
-  },
   "bitstream.blockPosition": {
     "source": "坐标",
     "params": {}
@@ -2294,6 +2290,10 @@
   },
   "bitstream.codedSizeHint": {
     "source": "解码时估算的块码量，共用语法开销不计入单块",
+    "params": {}
+  },
+  "bitstream.ctuGrid": {
+    "source": "CTU 边界",
     "params": {}
   },
   "bitstream.cuDepth": {
@@ -2508,16 +2508,16 @@
     "source": "Y 亮度",
     "params": {}
   },
+  "bitstream.predMvCodecs": {
+    "source": "仅 HEVC / VVC 支持运动矢量",
+    "params": {}
+  },
   "bitstream.predMvL0": {
     "source": "L0 矢量",
     "params": {}
   },
   "bitstream.predMvL1": {
     "source": "L1 矢量",
-    "params": {}
-  },
-  "bitstream.predMvOnlyHevc": {
-    "source": "仅 HEVC 导出逐 PU 运动矢量",
     "params": {}
   },
   "bitstream.predPauseHint": {
@@ -2992,6 +2992,10 @@
     "source": "青色 亮度 ALF 开启 · 蓝灰 关闭",
     "params": {}
   },
+  "ctu.bits": {
+    "source": "估算比特",
+    "params": {}
+  },
   "ctu.clear": {
     "source": "清除叠加",
     "params": {}
@@ -3000,8 +3004,20 @@
     "source": "关闭检查器",
     "params": {}
   },
+  "ctu.depth": {
+    "source": "深度",
+    "params": {}
+  },
   "ctu.export": {
     "source": "导出选中块和已载入的分析数据",
+    "params": {}
+  },
+  "ctu.frame": {
+    "source": "当前帧",
+    "params": {}
+  },
+  "ctu.gestures": {
+    "source": "左键选块 · Ctrl + 左键拖动画笔",
     "params": {}
   },
   "ctu.help": {
@@ -3020,10 +3036,6 @@
     "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
     "params": {}
   },
-  "ctu.legend": {
-    "source": "紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块",
-    "params": {}
-  },
   "ctu.loading": {
     "source": "正在读取预测明细…",
     "params": {}
@@ -3040,8 +3052,36 @@
     "source": "叠加到画面",
     "params": {}
   },
+  "ctu.position": {
+    "source": "左上角",
+    "params": {}
+  },
+  "ctu.sample": {
+    "source": "选中像素",
+    "params": {}
+  },
+  "ctu.selected": {
+    "source": "选中块",
+    "params": {}
+  },
+  "ctu.source": {
+    "source": "数据来源",
+    "params": {}
+  },
+  "ctu.splitPu": {
+    "source": "分区帧间",
+    "params": {}
+  },
   "ctu.tuLegend": {
     "source": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0",
+    "params": {}
+  },
+  "ctu.vvFailed": {
+    "source": "VVdeC 分析不可用，可手动导入 JSON。",
+    "params": {}
+  },
+  "ctu.vvLoading": {
+    "source": "VVdeC 正在分析当前帧…",
     "params": {}
   },
   "ctu.vvcHelp": {

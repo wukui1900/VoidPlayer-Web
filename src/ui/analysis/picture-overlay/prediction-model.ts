@@ -251,19 +251,19 @@ export function interVisualCategory(codec: PredictionCodec, record: InterRecord)
 
 export function interCategoryColor(category: InterVisualCategory): string {
   switch (category) {
-    case 'skip': return 'rgb(74,210,118)';
+    case 'skip': return '#00ff00';
     case 'l0': return 'rgb(255,146,52)';
     case 'l1': return 'rgb(52,211,153)';
     case 'bi': return 'rgb(245,196,66)';
-    case 'translation': return 'rgb(255,156,64)';
-    case 'merge': return 'rgb(244,180,72)';
+    case 'translation': return '#ff0000';
+    case 'merge': return '#00ffa0';
     case 'mmvd': return 'rgb(250,204,21)';
     case 'ciip': return 'rgb(56,196,214)';
     case 'gpm': return 'rgb(244,114,182)';
     case 'affine4': return 'rgb(168,85,247)';
     case 'affine6': return 'rgb(192,132,252)';
     case 'sbtmvp': return 'rgb(96,165,250)';
-    case 'ibc': return 'rgb(251,113,133)';
+    case 'ibc': return '#ff00ff';
   }
 }
 

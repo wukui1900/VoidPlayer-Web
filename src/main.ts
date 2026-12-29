@@ -519,15 +519,14 @@ for (const slot of SLOTS) {
   stage.addEventListener('pointerdown', e => {
     if (e.pointerType === 'touch' || e.button !== 0 || session.getState().busy || drawingEditor.active() ||
       (e.target as Element).closest('button, input, label') || !session.getState().tracks.some(t => t.slot === slot && t.frame)) return;
-    drawingStart = e;
+    if (e.ctrlKey) {
+      drawingEditor.beginPen(slot, e);
+      return;
+    }
     clickedDrawing = (e.target as Element).closest<SVGElement>('#annotations-' + slot + ' [data-shape-id]')?.dataset.shapeId;
+    if (!clickedDrawing) return;
+    drawingStart = e;
     stage.setPointerCapture(e.pointerId);
-  }, { signal: uiEvents.signal });
-  stage.addEventListener('pointermove', e => {
-    if (!drawingStart || e.pointerId !== drawingStart.pointerId ||
-      Math.hypot(e.clientX - drawingStart.clientX, e.clientY - drawingStart.clientY) < 3) return;
-    const start = drawingStart; drawingStart = undefined; clickedDrawing = undefined;
-    drawingEditor.beginRectangle(slot, start, e);
   }, { signal: uiEvents.signal });
   stage.addEventListener('pointerup', e => {
     const start = drawingStart, drawingId = clickedDrawing;

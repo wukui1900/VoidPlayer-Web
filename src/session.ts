@@ -371,6 +371,14 @@ export class ReviewSession {
     const key = picture ?? this.getPresentedFrame(slot)?.picture;
     return key ? this.bitstream.queries?.qualityTemporalAt(key.sourceVersion, key.au) ?? null : null;
   }
+  vvcInspectionSource(slot: Slot) {
+    const source = this.tracks.get(slot)?.source;
+    if (!source) return;
+    const { info, bitstreamFile } = source;
+    const input = bitstreamFile ? { file: bitstreamFile } : info.source ?
+      { url: new URL(info.source.url, location.href).href, size: info.size } : undefined;
+    return input && { source: input, annex: info.container === 'annexb' };
+  }
   requestBitstreamAnalysis(slot: Slot, signal?: AbortSignal): Promise<import('../shared/analysis/bitstream/contract.ts').AnalysisResult>;
   requestBitstreamAnalysis(slot: Slot, signal: AbortSignal | undefined, product: import('../shared/analysis/bitstream/predictions.ts').PredictionProduct):
     Promise<import('../shared/analysis/bitstream/products.ts').AnalysisPredictions>;

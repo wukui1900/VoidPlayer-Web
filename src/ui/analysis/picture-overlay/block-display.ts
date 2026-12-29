@@ -1,3 +1,4 @@
+import type { InterFrame } from './inter-prediction.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import { analyzeBlockQuality, QUALITY_SEVERITIES, QUALITY_THRESHOLDS } from '../../../../shared/analysis/bitstream/quality.ts';
 import type { BlockTemporalHint, QualitySeverity } from '../../../../shared/analysis/bitstream/quality.ts';
@@ -113,8 +114,23 @@ export function matchesBlockFilter(
   return key === filter.key;
 }
 
+// VideoAnalyzer palette. Refine a CU only when a decoded PU supplies the subtype.
+export const predictionColors = {
+  intra: '#00a0ff', inter: '#ff0000', skip: '#00ff00', merge: '#00ffa0', ibc: '#ff00ff', split: '#ffc800',
+};
+
+export function predictionType(block: AnalysisBlock, inter?: InterFrame | null) {
+  if (!inter || block.mode === 'skip') return block.mode;
+  const pu = inter.recordAt(block);
+  if (pu?.model === 'IBC') return 'ibc';
+  if (!pu || block.mode !== 'inter') return block.mode;
+  if (inter.codec === 'vvc' && pu.merge) return 'merge';
+  if (inter.codec === 'hevc' && (pu.width !== block.width || pu.height !== block.height)) return 'split';
+  return 'inter';
+}
+
 export function blockColor(dimension: Dimension, key: string) {
-  if (dimension === 'modes') return key === 'intra' ? 'rgb(64,200,255)' : key === 'skip' ? 'rgb(80,220,110)' : 'rgb(255,160,60)';
+  if (dimension === 'modes') return predictionColors[key as keyof typeof predictionColors];
   if (dimension === 'qp') return qpColors[Number(key)];
   if (dimension === 'bits') return bitBandColors[Number(key)];
   if (dimension === 'depth') return `hsl(${220 - Number(key) * 40},80%,58%)`;

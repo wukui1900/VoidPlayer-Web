@@ -335,6 +335,9 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
           await response.json();
         });
         assert.equal(await page.locator('#bitstream-boundaries').getAttribute('aria-pressed'), 'true');
+        const grid = page.locator('#bitstream-ctu-grid');
+        assert.equal(await grid.getAttribute('aria-pressed'), 'true');
+        await grid.click();
         assert.ok((await readOverlay()).visible > 0, 'boundaries alone draw pixels');
         await page.locator('#bitstream-boundaries').click();
         assert.deepEqual(await readOverlay(), { visible: 0, cyan: 0, checksum: 0 }, 'no fill and no boundaries leave a transparent canvas');
@@ -353,7 +356,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.deepEqual(await readOverlay(), { visible: 0, cyan: 0, checksum: 0 });
         const layerActions = page.locator('.bitstream-layer-buttons button:not([hidden])');
         assert.deepEqual(await layerActions.evaluateAll(buttons => buttons.map(button => button.id)),
-          ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-labels']);
+          ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-ctu-grid']);
         assert.ok(await layerActions.evaluateAll(buttons => {
           const [first, ...others] = buttons.map(button => button.getBoundingClientRect());
           return others.every(rect => Math.abs(rect.width - first.width) < 1 && Math.abs(rect.top - first.top) < 1);
@@ -419,7 +422,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','树深度','编码大小','质量劣化']);
         assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').isDisabled(), 'AVC macroblocks have no tree depth');
         await setMode('modes');
-        assert.deepEqual(await page.locator('#bitstream-prediction-key span').allTextContents(), ['帧内','帧间','跳过']);
+        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','帧间','跳过']);
         await fold(frameToggle, true);
         await chooseTrack('A');
         assert.equal(await drawer.locator('select, input[type="checkbox"]').count(), 0, 'uses project menus and exports details by default');

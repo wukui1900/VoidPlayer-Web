@@ -5,12 +5,10 @@ import type { InterFrame } from './inter-prediction.ts';
 import {
   gpmSplitSegment,
   interCategoryColor,
-  interShortLabel,
   interVisualCategory,
   intraCategory,
   intraCategoryColor,
   intraDirectionVector,
-  intraShortLabel,
 } from './prediction-model.ts';
 import type { IntraFrame, IntraRecord, PredictionPlane } from './prediction-model.ts';
 
@@ -22,12 +20,6 @@ export interface PredictionOverlayOptions {
   interTools: boolean;
   intraFrame: IntraFrame | null;
   interFrame: InterFrame | null;
-}
-
-export interface OverlayLabel {
-  text: string;
-  x: number;
-  y: number;
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -50,28 +42,6 @@ function visible(x: number, y: number, w: number, h: number, rect: Rect, g: Pres
   return x + w >= left - 2 && x <= right + 2 && y + h >= top - 2 && y <= bottom + 2;
 }
 
-function addLabel(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  rect: Rect,
-  g: PresentationGeometry,
-  textWidths: Map<string, number>,
-  labels: OverlayLabel[],
-) {
-  if (!text || h < 14) return;
-  let width = textWidths.get(text);
-  if (width === undefined) { width = ctx.measureText(text).width; textWidths.set(text, width); }
-  const cx = x + w / 2, cy = y + h / 2;
-  if (w >= width + 6 && cx - width / 2 >= Math.max(0, rect.x) + 2 && cx + width / 2 <= Math.min(g.width, rect.x + rect.width) - 2 &&
-      cy >= Math.max(0, rect.y) + 7 && cy <= Math.min(g.height, rect.y + rect.height) - 7) {
-    labels.push({ text, x: cx, y: cy });
-  }
-}
-
 export function drawPredictionIntraLayer(
   ctx: CanvasRenderingContext2D,
   intra: IntraFrame,
@@ -80,10 +50,7 @@ export function drawPredictionIntraLayer(
   g: PresentationGeometry,
   rect: Rect,
   boundaries: boolean,
-  showLabels: boolean,
   hasHighlight: boolean,
-  textWidths: Map<string, number>,
-  textLabels: OverlayLabel[],
 ) {
   const records = intra.records(options.plane);
   if (!records.length) return;
@@ -146,17 +113,11 @@ export function drawPredictionIntraLayer(
             });
           }
         }
-      } else if (!showLabels && cat === 'dc' && minSide >= 10) {
+      } else if (cat === 'dc' && minSide >= 10) {
         dcDots.push({ cx: x + w / 2, cy: y + h / 2, r: Math.min(3.2, minSide * 0.16) });
-      } else if (!showLabels && cat === 'planar' && minSide >= 12) {
+      } else if (cat === 'planar' && minSide >= 12) {
         planarMarks.push({ cx: x + w / 2, cy: y + h / 2, r: Math.min(3.5, minSide * 0.17) });
-      } else if (!showLabels && (cat === 'mip' || cat === 'cclm') && w >= 24 && h >= 14) {
-        addLabel(ctx, intraShortLabel(intra.codec, r), x, y, w, h, rect, g, textWidths, textLabels);
       }
-    }
-
-    if (showLabels) {
-      addLabel(ctx, intraShortLabel(intra.codec, r), x, y, w, h, rect, g, textWidths, textLabels);
     }
   }
 
@@ -278,10 +239,7 @@ export function drawPredictionInterLayer(
   g: PresentationGeometry,
   rect: Rect,
   boundaries: boolean,
-  showLabels: boolean,
   hasHighlight: boolean,
-  textWidths: Map<string, number>,
-  textLabels: OverlayLabel[],
 ) {
   const records = inter.allRecords();
   if (!records.length) return;
@@ -316,9 +274,6 @@ export function drawPredictionInterLayer(
           const p2 = codedToViewport(seg[1].x, seg[1].y, token, g);
           gpmLines.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
         }
-      }
-      if (showLabels && drawTools) {
-        addLabel(ctx, interShortLabel(inter.codec, r), x, y, w, h, rect, g, textWidths, textLabels);
       }
     }
 
@@ -360,9 +315,9 @@ export function drawPredictionInterLayer(
     ctx.strokeStyle = '#fff5fb'; ctx.lineWidth = 1.4; ctx.stroke();
   }
 
-  // HEVC L0 (orange) and L1 (green) motion vectors.
-  if (l0Vectors.length) strokeVectors(ctx, l0Vectors, '#ff8c2b');
-  if (l1Vectors.length) strokeVectors(ctx, l1Vectors, '#22d38a');
+  // HEVC L0 (red) and L1 (blue) motion vectors.
+  if (l0Vectors.length) strokeVectors(ctx, l0Vectors, '#ff0000');
+  if (l1Vectors.length) strokeVectors(ctx, l1Vectors, '#0066ff');
 }
 
 export function activePredictionRect(

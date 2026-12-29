@@ -288,7 +288,7 @@ export function validateMetadata(result: Omit<AnalysisResult, "blocks">): void {
       !Number.isInteger(result.qp.bitDepth) || (result.qp.bitDepth < 8 && !(result.confidence === "partial" && result.qp.bitDepth === 0 && result.qp.mean === null)) || result.qp.bitDepth > 16 ||
       (result.qp.mean !== null && (!Number.isFinite(result.qp.mean) || result.qp.mean < 0 || result.qp.mean > (result.codec === 'vvc' ? 63 : 51))) ||
       (result.capabilities.qp === 'ready' && result.qp.bitDepth !== 8 &&
-        !(result.codec === 'hevc' && result.qp.bitDepth === 10 && result.qp.mean !== null && result.qp.mean >= 1)) ||
+        !((result.codec === 'hevc' || result.codec === 'vvc') && result.qp.bitDepth === 10 && result.qp.mean !== null && result.qp.mean >= 1)) ||
       (result.capabilities.qp !== 'ready' && result.qp.mean !== null)) throw new Error('Invalid analysis capabilities/QP');
   if (result.quality !== undefined) {
     validatePictureQuality(result.quality, result.width, result.height);

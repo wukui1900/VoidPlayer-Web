@@ -54,7 +54,10 @@ export type SaoTrace = ({ schema: 'hevc-ctu-1' } | ({ schema: 'vvc-ctu-1' } & Vv
 }
 
 export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrace {
-  const trace: SaoTrace = JSON.parse(text);
+  return validateTrace(JSON.parse(text), frame);
+}
+
+export function validateTrace(trace: SaoTrace, frame: ReadonlyAnalysisResult): SaoTrace {
   const vvc = frame.codec === 'vvc';
   const hash = frame.nalus?.find(n => n.type <= (vvc ? 11 : 31))?.slice?.prefixHash;
   if ((!vvc && frame.codec !== 'hevc') || trace?.schema !== (vvc ? 'vvc-ctu-1' : 'hevc-ctu-1') || typeof trace.source !== 'string' ||
@@ -81,4 +84,40 @@ export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrac
     s.fields.some(v => typeof v !== 'string'))) throw Error('Syntax');
   if (trace.schema === 'vvc-ctu-1') validateVvc(trace, frame, trace.size, trace.cells.length);
   return trace;
+}
+
+/** Signed 32-bit records emitted by scripts/vvc-inspect/binary.py. */
+export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: ReadonlyAnalysisResult) {
+  let cursor = 0;
+  const take = (n: number) => {
+    if (cursor + n > words.length) throw Error('Incomplete VVdeC record');
+    const row = Array.from(words.subarray(cursor, cursor + n));
+    cursor += n;
+    return row;
+  };
+  if (words[cursor++] !== -100) throw Error('VVdeC header');
+  const [poc, width, height, size] = take(4);
+  const cells: number[][] = [], alf: number[][] = [], blocks: VvcData['blocks'] = [];
+  while (cursor < words.length) {
+    const tag = words[cursor++];
+    if (tag === -101) {
+      cells.push(take(19));
+      alf.push(take(4));
+    } else if (tag === -102) {
+      const fields = take(14);
+      let path = '';
+      while (words[cursor] !== -1) {
+        if (cursor >= words.length || path.length >= 15) throw Error('VVdeC split');
+        path += words[cursor++];
+      }
+      cursor++;
+      blocks.push([...fields, path, [], []] as unknown as VvcData['blocks'][number]);
+    } else if (tag === -103) {
+      blocks[blocks.length - 1][15].push(take(6) as VvcData['blocks'][number][15][number]);
+    } else if (tag === -104) {
+      blocks[blocks.length - 1][16].push(take(9) as VvcData['blocks'][number][16][number]);
+    } else throw Error('VVdeC record');
+  }
+  return validateTrace({ schema: 'vvc-ctu-1', source: 'VVdeC WASM', au: frame.picture.au,
+    poc, width, height, size, prefixHash, cells, alf, blocks, syntax: [] }, frame);
 }

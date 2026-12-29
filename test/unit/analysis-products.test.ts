@@ -1,5 +1,6 @@
+import { pictureCtuSize } from '../../src/ui/analysis/picture-overlay/ctu-grid.ts';
 import { vvcDetail, type VvcBlock } from '../../shared/analysis/bitstream/vvc-blocks.ts';
-import { ctuAt, sliceInfo, parseTrace } from '../../shared/analysis/bitstream/ctu.ts';
+import { ctuAt, sliceInfo, parseTrace, unpackVvcTrace } from '../../shared/analysis/bitstream/ctu.ts';
 import { validatePredictions, copyPredictions } from '../../shared/analysis/bitstream/predictions.ts';
 import { validateRange, validateStream } from '../../shared/analysis/bitstream/contract.ts';
 import { test } from 'node:test';
@@ -44,6 +45,35 @@ const result = (): AnalysisResult => ({
     recordBytes: 12,
     heapBytes: 67108864,
   },
+});
+
+test('VVC Main10 preserves positive per-CU QP and never reports a clipped zero as exact', () => {
+  const frame = result();
+  frame.codec = 'vvc';
+  frame.qp = { ...frame.qp, bitDepth: 10, mean: 32 };
+  frame.blocks = [1, 63].map((qp, i) => ({ ...frame.blocks[0], x: i * 8, width: 8, qp }));
+  const roundTrip = () => new OwnedBlocks(packLegacy(frame)).legacy();
+  assert.deepEqual(roundTrip().blocks, frame.blocks);
+  frame.blocks[0].qp = 0;
+  assert.throws(roundTrip);
+  frame.blocks[0].qp = null;
+  frame.qp.mean = null;
+  frame.capabilities.qp = 'unsupported';
+  assert.deepEqual(roundTrip().blocks.map(b => b.qp), [null, 63]);
+});
+
+test('CTU grid requires an unambiguous SPS for this picture and never draws on AVC', () => {
+  const frame = result();
+  const sps = { kind: 'SPS' as const, layer: 0, id: 0, ctuSize: 128 };
+  const parameterSets = [sps];
+  frame.containerHeader = { box: 'annexb', byteLength: 0, nalus: [], parameterSets };
+  assert.equal(pictureCtuSize(frame), undefined);
+  frame.codec = 'vvc';
+  assert.equal(pictureCtuSize(frame), 128);
+  parameterSets.push({ ...sps, id: 1, ctuSize: 64 });
+  assert.equal(pictureCtuSize(frame), undefined);
+  assert.deepEqual(['intra', 'inter', 'skip', 'merge', 'ibc', 'split'].map(key => blockColor('modes', key)),
+    ['#00a0ff', '#ff0000', '#00ff00', '#00ffa0', '#ff00ff', '#ffc800']);
 });
 
 test('coverage across 32-cell word boundaries detects overlap and holes even in unsorted rows', () => {
@@ -595,6 +625,13 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
     prefixHash: slice?.prefixHash, cells: [Array(19).fill(0)], syntax: [], blocks, alf: [[1, 0, 1, 14]] };
   const parsed = parseTrace(JSON.stringify(trace), frame);
   assert.equal(parsed.schema, 'vvc-ctu-1');
+  const words = Int32Array.from([-100, 12, 32, 32, 32, -101, ...trace.cells[0], ...trace.alf[0],
+    ...blocks.flatMap(b => [-102, ...b.slice(0, 14) as number[], 3, -1,
+      ...b[15].flatMap(t => [-103, ...t]), ...b[16].flatMap(m => [-104, ...m])])]);
+  const hash = slice!.prefixHash!;
+  assert.deepEqual(unpackVvcTrace(words, hash, frame), { ...trace, source: 'VVdeC WASM' });
+  assert.throws(() => unpackVvcTrace(words.slice(0, -1), hash, frame));
+  assert.throws(() => unpackVvcTrace(words, hash + 1, frame));
   const above = vvcDetail(blocks[0], { x: 15.9, y: 15.9 });
   assert.equal(above?.split, 'CTU → BT-V');
   assert.equal(above?.tu.cbf, 1);

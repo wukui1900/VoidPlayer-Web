@@ -1,8 +1,19 @@
+import type { ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
+import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
 import type { SaoTrace } from '../../../../shared/analysis/bitstream/ctu.ts';
 
 export const colors = ['#334155', '#2284da', '#12a789', '#c89a27', '#a366cf', '#e46c39'];
 export const types = ['Off', 'BO', 'EO 0°', 'EO 90°', 'EO 135°', 'EO 45°'];
 export const component = (cell: number[], k: number) => cell[k] === 2 ? 2 + cell[k+1] : cell[k];
+
+export function pictureCtuSize(frame: ReadonlyAnalysisResult, features?: CodingFeatures) {
+  if (frame.codec === 'h264') return;
+  const sets = frame.containerHeader?.parameterSets ?? features?.parameterSets ?? [];
+  const sizes = new Set(sets.filter(s => s.kind === 'SPS' && (!s.codedWidth || s.codedWidth === frame.width) &&
+    (!s.codedHeight || s.codedHeight === frame.height)).map(s => s.ctuSize));
+  const size = sizes.size === 1 ? [...sizes][0] : undefined;
+  return size && [16, 32, 64, 128].includes(size) ? size : undefined;
+}
 
 export interface CtuLayer {
   size: number;
@@ -12,7 +23,7 @@ export interface CtuLayer {
 }
 
 export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height: number,
-  { size, plane, grid, trace }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number) {
+  { size, plane, grid, trace }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number, addresses = true) {
   ctx.save();
   ctx.font = 'bold 13px monospace';
   ctx.textBaseline = 'top';
@@ -36,8 +47,13 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
       ctx.fillRect(left, top, w, h);
     }
     if (!grid) continue;
-    ctx.strokeStyle = '#ecfaff';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#111827';
     ctx.strokeRect(left, top, w, h);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeRect(left, top, w, h);
+    if (!addresses) continue;
     const label = String(address) + (cell && plane && plane <= 3 ? ['', '←', '↑'][cell[0]] : '');
     if (w > label.length * 9 + 6 && h > 19) {
       ctx.strokeStyle = '#131920';
@@ -75,7 +91,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
-      ctx.strokeStyle = k === 1 ? '#57ffff' : '#ff93de';
+      ctx.strokeStyle = k === 1 ? '#ff0000' : '#0066ff';
       let start = 0;
       for (const run of runs) {
         const index = start + Math.floor((run[0]-1)/2);

@@ -1163,37 +1163,52 @@ try {
         }
       }
     }
-    const toggle=page.locator('#bitstream-labels');
-    assert.equal(await toggle.getAttribute('aria-pressed'),'false','block labels start off');
+    const toggle=page.locator('#bitstream-ctu-grid');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true','CTU edges start on');
     assert.deepEqual(await page.locator('#bitstream-display .bitstream-layer-buttons button').evaluateAll(items=>items.map(el=>el.id)),
-      ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-labels'], 'display groups the three independent block controls');
+      ['bitstream-size-fill', 'bitstream-boundaries', 'bitstream-ctu-grid'], 'display groups the three independent block controls');
     const requestsBeforeLabels=analysisRequests,positionBeforeLabels=await page.evaluate(()=>window.voidPlayer.getState().positionUs);
     for(const mode of ['qp','modes']) {
       await page.locator(`#bitstream-mode [data-mode="${mode}"]`).click();
       await page.waitForFunction(()=>!document.getAnimations().some(a=>a.playState==='running'&&a.effect?.getComputedTiming().iterations!==Infinity));
-      const plain=await page.locator('#bitstream-overlay-A').evaluate(c=>{window.overlayPlain={width:c.width,height:c.height,bytes:c.getContext('2d').getImageData(0,0,c.width,c.height).data,viewport:window.voidPlayer.getViewport(),image:document.querySelector('#image-A').getBoundingClientRect().toJSON()};return c.toDataURL();});
+      const overlay = page.locator('#bitstream-overlay-A');
+      const count = () => overlay.evaluate(c => Number(c.dataset.labels));
+      const expected = await count();
+      if (mode === 'qp') assert.ok(expected > 0, 'QP values are painted automatically');
+      else assert.equal(expected, 0, 'prediction modes have no generic labels');
+      const plain = await overlay.evaluate(c => c.toDataURL());
       await toggle.click();
-      await page.waitForFunction(()=>Number(document.querySelector('#bitstream-overlay-A').dataset.labels)>0);
-      const labeled=await page.locator('#bitstream-overlay-A').evaluate(c=>c.toDataURL());
-      assert.notEqual(labeled,plain,`${mode}: enabling labels paints real text pixels`);
-      await page.mouse.move(0,0);
-      await page.screenshot({path:path.join(screenshots,`${browserName}-${mode}-block-labels.png`)});
+      assert.equal(await count(), expected, 'CTU edges are independent of QP values');
+      assert.equal(await overlay.evaluate(c => c.dataset.ctuSize), '', 'AVC has no CTU grid');
+      assert.equal(await overlay.evaluate(c => c.toDataURL()), plain, 'AVC pixels are unaffected by CTU toggles');
       await page.setViewportSize({width:220,height:800});
-      await page.waitForFunction(()=>document.querySelector('#bitstream-overlay-A').dataset.labels==='0');
-      await page.setViewportSize({width:1000,height:800});
-      await page.waitForFunction(()=>Number(document.querySelector('#bitstream-overlay-A').dataset.labels)>0);
-      await toggle.click();
-      await page.waitForFunction(()=>!document.getAnimations().some(a=>a.playState==='running'&&a.effect?.getComputedTiming().iterations!==Infinity));
       await settle(page);
-      const restored=await page.locator('#bitstream-overlay-A').evaluate(c=>{
-        const p=window.overlayPlain,bytes=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
-        let count=0,max=0;const examples=[];for(let i=0;i<bytes.length;i++)if(bytes[i]!==p.bytes[i]){count++;max=Math.max(max,Math.abs(bytes[i]-p.bytes[i]));if(examples.length<8)examples.push([i,bytes[i],p.bytes[i]]);}
-        return {count,max,examples,beforeImage:p.image,afterImage:document.querySelector('#image-A').getBoundingClientRect().toJSON(),beforeSize:[p.width,p.height],afterSize:[c.width,c.height],before:p.viewport,after:window.voidPlayer.getViewport()};
-      });
-      assert.equal(restored.count,0,`turning labels off restores every original pixel: ${JSON.stringify(restored)}`);
+      if (mode === 'qp') assert.ok(await count() > 0, 'QP values scale with blocks');
+      await page.setViewportSize({width:1000,height:800});
+      await toggle.click();
+      await settle(page);
+      assert.equal(await count(), expected);
     }
-    assert.equal(await page.evaluate(()=>window.voidPlayer.getState().positionUs),positionBeforeLabels,'text controls never seek');
-    assert.equal(analysisRequests,requestsBeforeLabels,'text controls reuse the cached block analysis');
+    assert.equal(await page.evaluate(()=>window.voidPlayer.getState().positionUs),positionBeforeLabels,'grid controls never seek');
+    assert.equal(analysisRequests,requestsBeforeLabels,'grid controls reuse the cached block analysis');
+    await page.locator('#toggle-analysis-overlay').click();
+    const stage = page.locator('#stage-A'), sidebar = page.locator('aside.ctu-inspector');
+    await stage.click();
+    await sidebar.waitFor();
+    const selected = await sidebar.locator('.ctu-summary').innerText();
+    const box = await stage.boundingBox();
+    await stage.click({position:{x:box.width * .65,y:box.height / 2}});
+    assert.notEqual(await sidebar.locator('.ctu-summary').innerText(), selected, 'another click updates the same sidebar');
+    await sidebar.locator('header button').click();
+    await sidebar.waitFor({state:'detached'});
+    await page.keyboard.down('Control');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 42, box.y + box.height / 2 + 32, {steps:5});
+    await page.mouse.up();
+    await page.keyboard.up('Control');
+    await stage.locator('.drawing-layer[data-tool="pen"] [data-shape-id]').first().waitFor();
+    assert.equal(await sidebar.count(), 0);
   },{viewport:{width:1000,height:800},deviceScaleFactor:2});
 
   await check('timeline preview floats above video without seeking and closes with settings', async page => {
@@ -1925,8 +1940,9 @@ try {
       const blocks = [];
       for (const [start,end,size] of [[0,128,16],[128,256,4]])
         for (let y=0;y<128;y+=size) for(let x=start;x<end;x+=size) blocks.push({x,y,width:size,height:size,qp:28,mode:'inter'});
-      const result = {picture,width:256,height:128,sourcePtsUs:0,confidence:'exact',codec:'hevc',blocks};
-      const session = {getPresentedFrame:()=>token,cachedBitstreamAnalysis:()=>result,subscribePresentedFrames:()=>()=>{},subscribe:()=>()=>{}};
+      const result = {picture,width:256,height:128,sourcePtsUs:0,confidence:'exact',codec:'hevc',blocks,
+        containerHeader:{parameterSets:[{kind:'SPS',ctuSize:64}]}};
+      const session = {getState:()=>({tracks:[]}),getPresentedFrame:()=>token,cachedBitstreamAnalysis:()=>result,subscribePresentedFrames:()=>()=>{},subscribe:()=>()=>{}};
       const overlay = createAnalysisOverlay(session,'A',source), rows = [];
       overlay.setResult(result);
       for (const dpr of [1,2]) for (const scale of [.125,.25,.4,.5,1]) {
@@ -1939,22 +1955,27 @@ try {
           if (!pixel(8+offsetX+x*scale,8+offsetY+y*scale)[3]) throw Error(`Missing small edge at ${x},${y}, scale ${scale}, DPR ${dpr}`);
         }
         if (pixel(1,1)[3]) throw Error('Edges leaked outside the displayed picture');
-        overlay.setDisplay({fill:'none',boundaries:false,labels:false});
+        overlay.setDisplay({fill:'none',boundaries:false,ctuGrid:true});
+        if (canvas.dataset.ctuSize !== '64' || !ctx.getImageData(0,0,canvas.width,canvas.height).data.some(value=>value))
+          throw Error('SPS-derived CTU grid must remain visible without CU boundaries');
+        overlay.setDisplay({fill:'none',boundaries:false,ctuGrid:false});
         if (ctx.getImageData(0,0,canvas.width,canvas.height).data.some(value=>value)) throw Error('Boundary-off must clear the canvas');
         if (!overlay.hit(8+offsetX+150*scale,8+offsetY+66*scale)) throw Error('Hover must remain available without visible boundaries');
         for(const fill of ['qp','modes']) {
-          overlay.setDisplay({fill,boundaries:false,labels:false});
+          overlay.setDisplay({fill,boundaries:false,ctuGrid:false});
+          if (Number(canvas.dataset.labels) !== (fill === 'qp' ? blocks.length : 0))
+            throw Error('Every visible QP must be labeled, including 4x4 partitions');
           const edge = () => [...pixel(8 + offsetX + 152 * scale, 8 + offsetY + 68 * scale)];
           const fillOnly = edge();
           const interior = pixel(8 + offsetX + 8 * scale, 8 + offsetY + 8 * scale);
           if (!fillOnly[3]) throw Error('Fill remains visible independently of boundaries');
           if (scale >= .5 && interior[3] !== 255) throw Error('Fill interiors must be opaque before toolbar opacity');
-          overlay.setDisplay({ fill, boundaries: true, labels: false });
+          overlay.setDisplay({ fill, boundaries: true, ctuGrid: false });
           if (edge().every((value, i) => value === fillOnly[i])) throw Error('Enabling boundaries must draw the known edge');
-          overlay.setDisplay({ fill, boundaries: false, labels: false });
+          overlay.setDisplay({ fill, boundaries: false, ctuGrid: false });
           if (edge().some((value, i) => value !== fillOnly[i])) throw Error('Disabling boundaries must restore exactly the fill-only pixel');
         }
-        overlay.setDisplay({fill:'none',boundaries:true,labels:false});
+        overlay.setDisplay({fill:'none',boundaries:true,ctuGrid:false});
         rows.push({scale,dpr,blocks:blocks.length,metrics:canvas.analysisMetrics});
       }
       overlay.dispose();setPresentationGeometry(source,null);disposePresentation();stage.remove();

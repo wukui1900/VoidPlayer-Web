@@ -328,6 +328,10 @@ export function installDrawingEditor(session: ReviewSession, sources: Record<Slo
     }
     svg.onpointerdown = e => {
       if (e.button !== 0 || !active || session.getState().busy) return;
+      if (e.pointerType === 'mouse' && !text) {
+        if (e.ctrlKey) choose('pen');
+        else if (tool === 'pen') return;
+      }
       e.preventDefault(); e.stopPropagation();
       const target = e.target as Element, id = target.closest<SVGElement>('[data-shape-id]')?.dataset.shapeId;
       const corner = target.closest<SVGElement>('[data-corner]')?.dataset.corner;
@@ -503,10 +507,9 @@ export function installDrawingEditor(session: ReviewSession, sources: Record<Slo
   return {
     active: () => active,
     cancelGesture,
-    beginRectangle(slot: Slot, event: PointerEvent, current: PointerEvent) {
-      this.open(slot); choose('rect');
+    beginPen(slot: Slot, event: PointerEvent) {
+      this.open(slot);
       layer(slot).onpointerdown?.call(layer(slot), event);
-      layer(slot).onpointermove?.call(layer(slot), current);
     },
     viewChanged() {
       if (!active) return;

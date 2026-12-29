@@ -2092,10 +2092,6 @@
     "source": "块数",
     "translation": "Blocks"
   },
-  "bitstream.blockLabels": {
-    "source": "块内文字",
-    "translation": "Block labels"
-  },
   "bitstream.blockPosition": {
     "source": "坐标",
     "translation": "Position"
@@ -2134,6 +2130,10 @@
     "source": "解码时估算的块码量，共用语法开销不计入单块",
     "translation": "Decoder estimate for each block. Shared syntax contributes to the packet size.",
     "needsReview": false
+  },
+  "bitstream.ctuGrid": {
+    "source": "CTU 边界",
+    "translation": "CTU edges"
   },
   "bitstream.cuDepth": {
     "source": "CU 深度",
@@ -2345,6 +2345,10 @@
     "source": "Y 亮度",
     "translation": "Y Luma"
   },
+  "bitstream.predMvCodecs": {
+    "source": "仅 HEVC / VVC 支持运动矢量",
+    "translation": "Motion vectors require HEVC or VVC"
+  },
   "bitstream.predMvL0": {
     "source": "L0 矢量",
     "translation": "L0 MV"
@@ -2352,10 +2356,6 @@
   "bitstream.predMvL1": {
     "source": "L1 矢量",
     "translation": "L1 MV"
-  },
-  "bitstream.predMvOnlyHevc": {
-    "source": "仅 HEVC 导出逐 PU 运动矢量",
-    "translation": "Per-PU motion vectors are only available for HEVC"
   },
   "bitstream.predPauseHint": {
     "source": "暂停后加载预测明细",
@@ -2847,6 +2847,10 @@
     "source": "青色 亮度 ALF 开启 · 蓝灰 关闭",
     "translation": "Teal: luma ALF on · Slate: off"
   },
+  "ctu.bits": {
+    "source": "估算比特",
+    "translation": "Estimated bits"
+  },
   "ctu.clear": {
     "source": "清除叠加",
     "translation": "Clear overlay"
@@ -2855,9 +2859,21 @@
     "source": "关闭检查器",
     "translation": "Close inspector"
   },
+  "ctu.depth": {
+    "source": "深度",
+    "translation": "Depth"
+  },
   "ctu.export": {
     "source": "导出选中块和已载入的分析数据",
     "translation": "Export the selected block and loaded analysis data"
+  },
+  "ctu.frame": {
+    "source": "当前帧",
+    "translation": "Current frame"
+  },
+  "ctu.gestures": {
+    "source": "左键选块 · Ctrl + 左键拖动画笔",
+    "translation": "Click to select · Ctrl + drag to draw"
   },
   "ctu.help": {
     "source": "如何采集 HEVC 语法和 SAO 参数？",
@@ -2875,10 +2891,6 @@
     "source": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。",
     "translation": "Import failed. Check the HEVC source, AU and trace (8 MiB limit)."
   },
-  "ctu.legend": {
-    "source": "紫色 帧内 · 青色 帧间 · 蓝灰 跳过 · 点击选择块",
-    "translation": "Purple: intra · Teal: inter · Slate: skip · Click to select a block"
-  },
   "ctu.loading": {
     "source": "正在读取预测明细…",
     "translation": "Loading prediction details…"
@@ -2895,9 +2907,37 @@
     "source": "叠加到画面",
     "translation": "Apply to video"
   },
+  "ctu.position": {
+    "source": "左上角",
+    "translation": "Top left"
+  },
+  "ctu.sample": {
+    "source": "选中像素",
+    "translation": "Selected pixel"
+  },
+  "ctu.selected": {
+    "source": "选中块",
+    "translation": "Selected block"
+  },
+  "ctu.source": {
+    "source": "数据来源",
+    "translation": "Source"
+  },
+  "ctu.splitPu": {
+    "source": "分区帧间",
+    "translation": "Split inter"
+  },
   "ctu.tuLegend": {
     "source": "黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0",
     "translation": "Yellow: luma CBF = 1 · Light blue: luma CBF = 0"
+  },
+  "ctu.vvFailed": {
+    "source": "VVdeC 分析不可用，可手动导入 JSON。",
+    "translation": "VVdeC unavailable. You can import JSON manually."
+  },
+  "ctu.vvLoading": {
+    "source": "VVdeC 正在分析当前帧…",
+    "translation": "VVdeC is analyzing this frame…"
   },
   "ctu.vvcHelp": {
     "source": "如何采集 VVC 划分、变换、运动场和滤波参数？",

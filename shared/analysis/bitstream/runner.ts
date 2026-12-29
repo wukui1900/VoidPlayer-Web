@@ -293,10 +293,11 @@ async function runPictureAttempt(
         if (ptr < 0 || (n > 0 && ptr === 0) || ptr + bytes > core.HEAPU8.length)
           throw new Error("Invalid analysis output pointer");
         const view = new DataView(core.HEAPU8.buffer, ptr, bytes);
-        // The HEVC callback clamps signed QpY to an unsigned byte. A positive
+        // The HEVC and VVC callbacks clamp signed QpY to an unsigned byte. A positive
         // Main10 value survives exactly; zero may also represent a negative QpY.
         let qpReady = depth === 8;
-        if (!invalid && input.codec === 'hevc' && depth === 10 && n > 0) {
+        const vvc10 = input.codec === 'vvc' && depth === 10;
+        if (!invalid && (input.codec === 'hevc' || vvc10) && depth === 10 && n > 0) {
           qpReady = true;
           for (let i = 0; i < n; i++) {
             if (view.getInt16(i * stride + 8, true) === 0) { qpReady = false; break; }
@@ -310,7 +311,7 @@ async function runPictureAttempt(
             width: view.getUint16(offset + 4, true), height: view.getUint16(offset + 6, true),
             ...(blockDepth ? {depth: view.getUint8(offset + 11)} : {}),
             ...(collectBits ? {bits: view.getUint32(offset + 12, true)} : {}),
-            qp: qpReady ? view.getInt16(offset + 8, true) : null,
+            qp: qpReady || (vvc10 && view.getInt16(offset + 8, true) > 0) ? view.getInt16(offset + 8, true) : null,
             mode: ({1:'intra',2:'inter',3:'skip'} as const)[view.getUint8(offset + 10) as 1|2|3],
           };
         };
@@ -397,7 +398,7 @@ async function runPictureAttempt(
             const payload = new Uint8Array(view.buffer, view.byteOffset, blockCount * stride).slice().buffer;
             const packed = new DataView(payload);
             for (let offset = 0; offset < payload.byteLength; offset += stride) {
-              if (!qpReady) packed.setInt16(offset + 8, -32768, true);
+              if (!qpReady && (!vvc10 || packed.getInt16(offset + 8, true) === 0)) packed.setInt16(offset + 8, -32768, true);
               packed.setUint8(offset + 11, blockDepth ? packed.getUint8(offset + 11) + 1 : 0);
             }
             result = {...summary,product:'blocks',encoding:blockEncoding(frame.capabilities.bits === 'ready'),payload};

@@ -1,4 +1,4 @@
-import { drawCtuGrid, type CtuLayer } from './ctu-grid.ts';
+import { pictureCtuSize, drawCtuGrid, type CtuLayer } from './ctu-grid.ts';
 import { pictureId, matchesAnalysisLayout } from "../../../../shared/analysis/bitstream/contract.ts";
 import type {
   AnalysisBlock,
@@ -11,10 +11,9 @@ import { presentationRect } from "../../../presentation/presentation-surface.ts"
 import type { PresentationGeometry } from "../../../presentation/presentation-surface.ts";
 import type { ReviewSession } from "../../../session.ts";
 import type { Slot } from "../../../../shared/review/model.ts";
-import { t, msg } from "../../../i18n.ts";
 import { analyzeBlockQuality } from '../../../../shared/analysis/bitstream/quality.ts';
 import type { BlockTemporalHint } from '../../../../shared/analysis/bitstream/quality.ts';
-import { blockColor, blockKey, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
+import { blockColor, predictionType, blockKeyInFrame, blockQualityFill, matchesBlockFilter } from './block-display.ts';
 import type { BlockFilter, FillMode } from './block-display.ts';
 import { drawPredictionInterLayer, drawPredictionIntraLayer } from './prediction-canvas.ts';
 import type { PredictionOverlayOptions } from './prediction-canvas.ts';
@@ -46,16 +45,17 @@ export function createAnalysisOverlay(
     filter: BlockFilter | null = null,
     fill: FillMode = "none",
     boundaries = true,
-    labels = false,
+    ctuGrid = true,
     predictions: PredictionOverlayOptions | null = null;
-  let ctuLayer: { picture: string; layer: CtuLayer } | undefined;
+  let selected: { picture: string; block: AnalysisBlock } | undefined;
+  let ctuLayer: { picture: string; layer: CtuLayer; signedQp?: Map<number, number> } | undefined;
   let lastDraw: {
     result: ReadonlyAnalysisResult;
     geometry: string;
     filter: BlockFilter | null;
     fill: FillMode;
     boundaries: boolean;
-    labels: boolean;
+    ctuGrid: boolean;
     temporal: BlockTemporalHint | null;
     predictions: string;
   } | null = null;
@@ -97,7 +97,7 @@ export function createAnalysisOverlay(
     if (!geometry) { canvas.hidden = true; hover.hidden = true; return; }
     const g = geometry,
       rect = presentationRect(g);
-    const signature = JSON.stringify([g, token.geometry, labels ? document.documentElement.lang : ""]);
+    const signature = JSON.stringify([g, token.geometry, !!predictions?.interFrame, predictions?.mvL0, predictions?.mvL1]);
     const temporal = fill === 'quality' || (filter?.picture === result && filter.dimension === 'quality')
       ? session.bitstreamQualityTemporal(slot, result.picture) : null;
     const activePredictions = fill === 'modes' ? predictions : null;
@@ -108,7 +108,7 @@ export function createAnalysisOverlay(
       lastDraw?.result === result &&
       lastDraw.geometry === signature &&
       lastDraw.fill === fill && lastDraw.filter === filter &&
-      lastDraw.boundaries === boundaries && lastDraw.labels === labels &&
+      lastDraw.boundaries === boundaries && lastDraw.ctuGrid === ctuGrid &&
       lastDraw.temporal === temporal && lastDraw.predictions === predSig
     ) {
       metrics.skippedDraws++;
@@ -141,16 +141,10 @@ export function createAnalysisOverlay(
     ctx.clip();
     // Canvas colors are opaque; the toolbar's single CSS opacity controls
     // the final mix with the video, including the 0% and 100% endpoints.
-    ctx.strokeStyle = "rgb(100,240,255)";
-    ctx.lineWidth = 1;
-    const textLabels: { text: string; x: number; y: number }[] = [];
-    const textWidths = new Map<string, number>();
-    const modeLabels = {
-      intra: t(msg('bitstream.intra', '帧内')),
-      inter: t(msg('bitstream.inter', '帧间')),
-      skip: t(msg('bitstream.skip', '跳过')),
-    };
-    ctx.font = '600 11px sans-serif';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = .75;
+    const textLabels: { text: string; x: number; y: number; scale: number }[] = [];
+    ctx.font = 'bold 14px monospace';
     // Keep every real edge, including subpixel blocks at fit. Discarding small
     // blocks creates holes exactly where partitioning is most detailed.
     // One batched stroke keeps shared edges from accumulating opacity.
@@ -159,8 +153,10 @@ export function createAnalysisOverlay(
     const highlight = filter?.picture === result ? filter : null;
     const qualityMap = fill === 'quality' || highlight?.dimension === 'quality' ? analyzeBlockQuality(result, temporal) : null;
     const chromaOnlyIntra = hasIntraLayer && activePredictions!.plane === 'CbCr';
-    const suppressIntraBaseLabels = hasIntraLayer;
-    const suppressInterBaseLabels = hasInterLayer && activePredictions!.interTools;
+    const applied = ctuLayer?.picture === pictureId(result.picture) ? ctuLayer : undefined;
+    const layer = applied?.layer;
+    const size = layer?.size ?? pictureCtuSize(result, result.containerHeader?.parameterSets ? undefined :
+      session.getState().tracks.find(t => t.slot === slot)?.codecFeatures);
     let blockIndex = 0;
     for (const b of result.blocks) {
       const idx = blockIndex++;
@@ -171,7 +167,11 @@ export function createAnalysisOverlay(
         y = Math.min(a.y, z.y),
         w = Math.abs(z.x - a.x),
         h = Math.abs(z.y - a.y);
-      const key = fill === 'none' ? null : blockKeyInFrame(result, idx, b, fill, temporal);
+      // Only the validated native trace distinguishes zero from negative Main10 QpY.
+      const qp = b.qp ?? applied?.signedQp?.get(b.y * result.width + b.x);
+      const key = fill === 'none' ? null : fill === 'qp' ? (qp === undefined ? null : String(Math.max(0, qp)))
+        : fill === 'modes' ? predictionType(b, activePredictions?.interFrame)
+        : blockKeyInFrame(result, idx, b, fill, temporal);
       const match = highlight && matchesBlockFilter(result, idx, b, highlight, temporal);
       if (match) {
         ctx.fillStyle = 'rgb(255,224,76)';
@@ -191,42 +191,55 @@ export function createAnalysisOverlay(
         }
       }
       if (boundaries) ctx.rect(x, y, w, h);
-      if (labels && h >= 18) {
-        if (fill === 'modes' && ((suppressIntraBaseLabels && b.mode === 'intra') || (suppressInterBaseLabels && b.mode !== 'intra'))) continue;
-        const text = fill === 'none' ? blockKey(b, 'sizes') : fill === 'modes' ? modeLabels[b.mode] :
-          fill === 'bits' && b.bits !== undefined ? `${b.bits} bit` :
-          fill === 'quality' && qualityMap?.summary.state === 'ready' ? String(Math.round(qualityMap.degradation[idx])) : key;
-        if (text) {
-          let textWidth = textWidths.get(text);
-          if (textWidth === undefined) { textWidth = ctx.measureText(text).width; textWidths.set(text, textWidth); }
-          const centerX = x + w / 2, centerY = y + h / 2;
-          // Test screen-space fit and visibility before retaining a label.
-          // Zoomed/panned offscreen blocks must not add invisible text work.
-          if (w >= textWidth + 8 && centerX - textWidth / 2 >= Math.max(0, rect.x) + 3 &&
-            centerX + textWidth / 2 <= Math.min(g.width, rect.x + rect.width) - 3 &&
-            centerY >= Math.max(0, rect.y) + 8 && centerY <= Math.min(g.height, rect.y + rect.height) - 8) {
-            textLabels.push({ text, x: centerX, y: centerY });
-          }
-        }
+      if (fill === 'qp' && x + w > 0 && y + h > 0 && x < g.width && y < g.height) {
+        const text = String(qp ?? '—');
+        const scale = Math.min(1, w / (text.length * 9 + 3), h / 17);
+        textLabels.push({ text, x: x + w/2, y: y + h/2, scale });
       }
     }
     if (boundaries) ctx.stroke();
     if (hasIntraLayer) {
-      drawPredictionIntraLayer(ctx, activePredictions!.intraFrame!, activePredictions!, token, g, rect, boundaries, labels, !!highlight, textWidths, textLabels);
+      drawPredictionIntraLayer(ctx, activePredictions!.intraFrame!, activePredictions!, token, g, rect, boundaries, !!highlight);
     }
     if (hasInterLayer) {
-      drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect, boundaries, labels, !!highlight, textWidths, textLabels);
+      drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect, boundaries, !!highlight);
     }
-    if (ctuLayer?.picture === pictureId(result.picture)) {
+    const grid = !!size && ctuGrid && (layer?.grid ?? true);
+    const plane = fill === 'qp' ? 0 : layer?.plane ?? 0;
+    if (size && (grid || plane)) {
       const current = token;
-      drawCtuGrid(ctx, result.width, result.height, ctuLayer.layer, (x, y) => codedToViewport(x, y, current, g));
+      drawCtuGrid(ctx, result.width, result.height, { size, plane, grid, trace: layer?.trace },
+        (x, y) => codedToViewport(x, y, current, g), undefined, false);
+    }
+    if (layer?.trace?.schema === 'vvc-ctu-1' && activePredictions) {
+      const current = token;
+      for (const list of [5, 6]) {
+        if (plane === list || !(list === 5 ? activePredictions.mvL0 : activePredictions.mvL1)) continue;
+        drawCtuGrid(ctx, result.width, result.height, { ...layer, plane: list, grid: false },
+          (x, y) => codedToViewport(x, y, current, g));
+      }
+    }
+    canvas.dataset.ctuSize = grid ? String(size) : '';
+    if (selected?.picture === pictureId(result.picture)) {
+      const b = selected.block;
+      const a = codedToViewport(b.x, b.y, token, g), z = codedToViewport(b.x+b.width, b.y+b.height, token, g);
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#161514';
+      ctx.strokeRect(a.x, a.y, z.x-a.x, z.y-a.y);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#ffda52';
+      ctx.strokeRect(a.x, a.y, z.x-a.x, z.y-a.y);
     }
     // Paint after all fills/edges so adjacent blocks cannot cover the text.
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff'; ctx.lineWidth = 2.5;
     for (const label of textLabels) {
-      ctx.strokeText(label.text, label.x, label.y);
-      ctx.fillText(label.text, label.x, label.y);
+      ctx.save();
+      ctx.translate(label.x, label.y);
+      ctx.scale(label.scale, label.scale);
+      ctx.strokeText(label.text, 0, 0);
+      ctx.fillText(label.text, 0, 0);
+      ctx.restore();
     }
     ctx.restore();
     canvas.hidden = false;
@@ -243,7 +256,7 @@ export function createAnalysisOverlay(
       hasInterLayer && activePredictions!.mvL1 && 'l1',
       hasInterLayer && activePredictions!.interTools && 'inter',
     ].filter(Boolean).join(',');
-    lastDraw = { result, geometry: signature, fill, boundaries, labels, filter, temporal, predictions: predSig };
+    lastDraw = { result, geometry: signature, fill, boundaries, ctuGrid, filter, temporal, predictions: predSig };
     metrics.draws++;
     if (metrics.drawTimesMs.length >= 2048) metrics.drawTimesMs.shift();
     metrics.drawTimesMs.push(performance.now() - started);
@@ -331,8 +344,18 @@ export function createAnalysisOverlay(
 
   });
   return {
+    setSelection(frame: ReadonlyAnalysisResult, block?: AnalysisBlock) {
+      if (block && selected?.block === block) return;
+      selected = block ? { picture: pictureId(frame.picture), block } : undefined;
+      lastDraw = null;
+      draw();
+    },
     setCtu(value: ReadonlyAnalysisResult, layer: CtuLayer | null) {
-      ctuLayer = layer ? { picture: pictureId(value.picture), layer } : undefined;
+      const signedQp = new Map<number, number>();
+      if (layer?.trace?.schema === 'vvc-ctu-1' && value.capabilities.qp !== 'ready') {
+        for (const [x, y, , , qp] of layer.trace.blocks) signedQp.set(y * value.width + x, qp);
+      }
+      ctuLayer = layer ? { picture: pictureId(value.picture), layer, signedQp } : undefined;
       lastDraw = null;
       draw();
     },
@@ -352,7 +375,7 @@ export function createAnalysisOverlay(
     setDisplay(value: {
       fill: FillMode;
       boundaries: boolean;
-      labels: boolean;
+      ctuGrid: boolean;
       filter?: BlockFilter | null;
       predictions?: PredictionOverlayOptions | null;
     }) {
@@ -360,10 +383,11 @@ export function createAnalysisOverlay(
       fill = value.fill;
       boundaries = value.boundaries;
       if (!boundaries) hover.hidden = true;
-      labels = value.labels;
+      ctuGrid = value.ctuGrid;
       predictions = value.predictions ?? null;
       draw();
     },
+    ready: () => !canvas.hidden,
     hit: (x: number, y: number) => findBlock(x, y)?.block ?? null,
     hitWithDisplacement(x: number, y: number) {
       const center = imageCenter(), hit = center && findBlock(x, y);

@@ -1,3 +1,4 @@
+import { analyzeVvc } from '../analysis/bitstream/vvdec.ts';
 import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
@@ -39,6 +40,7 @@ type InterRequest = { key: string; controller: AbortController; pending: Promise
 type IntraRequest = { key: string; controller: AbortController; pending: Promise<IntraFrame>; frame?: IntraFrame; failed?: boolean; reason?: string };
 type Entry = {
   sourceId: string;
+  vvc?: { key: string; controller: AbortController; failed: boolean };
   ctu?: { key: string; layer: import('./analysis/picture-overlay/ctu-grid.ts').CtuLayer };
   overlay?: import('./analysis/picture-overlay/controller.ts').ReturnOverlay;
   loading?: Promise<void>;
@@ -50,6 +52,7 @@ type Entry = {
   result?: ReadonlyAnalysisResult;
   resultKey?: string;
   capabilities?: ReadonlyAnalysisResult['capabilities'];
+  partialQp?: boolean;
   blockDepth?: ReadonlyAnalysisResult['blockDepth'];
   message?: string;
 };
@@ -65,7 +68,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   const host = document.getElementById('bitstream-inspector')!;
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const panel = $('analysis-overlay-panel'), trigger = $('toggle-analysis-overlay');
-  let open = false, initialized = false, mode: Dimension = 'sizes', sizeFill = false, boundaries = true, labels = false, opacity = 75;
+  let open = false, initialized = false, mode: Dimension = 'sizes', sizeFill = false, boundaries = true, ctuGrid = true, opacity = 75;
   let predPlane: PredictionPlane = 'Y', predIntraDir = false, predMvL0 = false, predMvL1 = false, predInterTools = false;
   let filter: BlockFilter | null = null;
   let pendingDegradedFilter: { slot: Slot } | null = null;
@@ -111,7 +114,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       <div class="bitstream-layer-buttons">
         <button id="bitstream-size-fill" type="button" aria-pressed="false">${icon('grid')}<span></span></button>
         <button id="bitstream-boundaries" type="button" aria-pressed="true">${icon('analysisOverlay')}<span></span></button>
-        <button id="bitstream-labels" type="button" aria-pressed="false">${icon('text')}<span></span></button>
+        <button id="bitstream-ctu-grid" type="button" aria-pressed="true">${icon('grid')}<span></span></button>
       </div>
       <div class="bitstream-field"><span id="bitstream-opacity-label"></span>
         <button id="bitstream-opacity" class="choice-trigger" type="button"></button></div>
@@ -142,25 +145,72 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     return req?.frame && req.key === interKey(frame) ? req.frame : undefined;
   });
   const inspectButton = $<HTMLButtonElement>('bitstream-ctu');
+  let pendingClick: { slot: Slot; key: string; x: number; y: number } | undefined;
   let inspection: ReturnType<typeof inspectCtu> | undefined;
   let inspecting: { slot: Slot; key: string } | undefined;
+  function wantsVvcMotion() {
+    return mode === 'modes' && (predMvL0 || predMvL1);
+  }
+  function stopVvc(entry: Entry) {
+    entry.vvc?.controller.abort();
+    entry.vvc = undefined;
+  }
+  function ensureVvc(slot: Slot, entry: Entry, frame: ReadonlyAnalysisResult) {
+    const key = interKey(frame);
+    if (entry.ctu?.key === key && entry.ctu.layer.trace) return;
+    if (entry.vvc?.key === key) return;
+    stopVvc(entry);
+    const input = session.vvcInspectionSource(slot);
+    if (!input) return;
+    const request = entry.vvc = { key, controller: new AbortController(), failed: false } as NonNullable<Entry['vvc']>;
+    const sidebar = () => inspecting?.slot === slot && inspecting.key === key ? inspection : undefined;
+    void analyzeVvc(input, frame, request.controller.signal).then(trace => {
+      if (entry.vvc !== request || !cached(slot) || interKey(cached(slot)!) !== key) return;
+      entry.vvc = undefined;
+      sidebar()?.setTrace(trace);
+      if (entry.ctu?.key !== key || !entry.ctu.layer.trace) {
+        const layer = { size: trace.size, plane: 0, grid: true, trace };
+        entry.ctu = { key, layer };
+        entry.overlay?.setCtu(frame, layer);
+      }
+      render();
+    }, () => {
+      if (entry.vvc !== request) return;
+      request.failed = true;
+      sidebar()?.setTrace();
+      render();
+    });
+  }
   function inspect(slot: Slot, point = { x: 0, y: 0 }) {
     const frame = cached(slot), track = lastState.tracks.find(item => item.slot === slot);
     if (!track || !entries.get(slot)?.enabled || frame?.confidence !== 'exact' || lastState.playing || lastState.busy) return;
     const key = interKey(frame);
-    inspection?.dialog.close();
+    clearHover();
+    if (inspection && inspecting?.slot === slot && inspecting.key === key) {
+      inspection.select(point);
+      return;
+    }
+    inspection?.close();
     const entry = entries.get(slot)!;
     inspecting = { slot, key };
     const current = inspection = inspectCtu(frame, track.name, track.codecFeatures, point, life.signal, layer => {
       if (entries.get(slot) !== entry || !entry.enabled || !cached(slot) || interKey(cached(slot)!) !== key) return;
       entry.ctu = layer ? { key, layer } : undefined;
       entry.overlay?.setCtu(frame, layer);
-    }, entry.ctu?.key === key ? entry.ctu.layer : undefined);
-    current.dialog.addEventListener('close', () => {
+    }, block => entry.overlay?.setSelection(frame, block), entry.ctu?.key === key ? entry.ctu.layer : undefined);
+    if (frame.codec === 'vvc' && !(entry.ctu?.key === key && entry.ctu.layer.trace)) {
+      if (entry.vvc?.failed) stopVvc(entry);
+      ensureVvc(slot, entry, frame);
+      if (entry.vvc) current.loadingTrace();
+      else current.setTrace();
+    }
+    current.sidebar.addEventListener('close', () => {
+      if (!wantsVvcMotion()) stopVvc(entry);
+      entry.overlay?.setSelection(frame);
       if (inspection === current) { inspection = undefined; inspecting = undefined; }
     }, { once: true });
     void (async () => {
-      const active = () => current.dialog.open && cached(slot) && interKey(cached(slot)!) === key;
+      const active = () => current === inspection && cached(slot) && interKey(cached(slot)!) === key;
       const previous = entries.get(slot)?.inter;
       if (previous?.key === key) await previous.pending.catch(() => undefined);
       if (!active()) return;
@@ -304,7 +354,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   function destroy(slot: Slot) {
     const entry = entries.get(slot);
     if (hoverPointer?.slot === slot) clearHover();
-    if (entry) { stopIntra(entry); stopInter(entry); }
+    if (entry) { stopIntra(entry); stopInter(entry); stopVvc(entry); }
     entry?.request?.abort(); entry?.overlay?.dispose(); entries.delete(slot);
   }
   function cached(slot: Slot) {
@@ -408,9 +458,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       return;
     }
     if (entry.intra?.key === key && !entry.intra.frame && !entry.intra.failed) return;
-    const wantsHevcMv = (predMvL0 || predMvL1) && frame.codec === 'hevc';
-    const wantsTools = predInterTools && frame.codec !== 'h264';
-    if (mode === 'modes' && (wantsHevcMv || wantsTools) && (!entry.inter || entry.inter.key !== key)) {
+    if (mode === 'modes' && frame.codec !== 'h264' && (!entry.inter || entry.inter.key !== key)) {
       requestInter(slot, frame);
     }
   }
@@ -418,14 +466,15 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     if (entry.overlay) return;
     if (!entry.loading) entry.loading = import('./analysis/picture-overlay/controller.ts').then(({ createAnalysisOverlay }) => {
       if (entries.get(slot) !== entry || !entry.enabled || life.signal.aborted) return;
-      entry.overlay = createAnalysisOverlay(session, slot, canvases[slot], scheduleHover);
+      entry.overlay = createAnalysisOverlay(session, slot, canvases[slot], () => { scheduleHover(); resolveSelection(); });
       const result = cached(slot);
       entry.overlay.setDisplay({
-        fill: fill(), boundaries, labels, filter: filter?.slot === slot ? filter : null,
+        fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
         predictions: predictionOptionsFor(entry, result),
       });
       entry.overlay.setOpacity(opacity / 100);
       if (result) entry.overlay.setResult(result);
+      resolveSelection();
       scheduleHover();
     }).finally(() => { entry.loading = undefined; });
     await entry.loading;
@@ -438,12 +487,14 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       if (hoverPointer?.slot === slot) clearHover();
       stopIntra(entry);
       stopInter(entry);
+      stopVvc(entry);
       entry.ctu = undefined;
       entry.overlay?.dispose(); entry.overlay = undefined;
     }
     render();
   }
   function supports(entry: Entry, value: Dimension) {
+    if (value === 'qp' && entry.partialQp) return true;
     if (value === 'depth') return !!entry.blockDepth;
     if (value === 'quality') return entry.capabilities?.qp === 'ready';
     const key = value === 'sizes' ? 'blocks' : value;
@@ -454,7 +505,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const frame = cached(slot);
       ensurePredictions(slot, entry, frame);
       entry.overlay?.setDisplay({
-        fill: fill(), boundaries, labels, filter: filter?.slot === slot ? filter : null,
+        fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
         predictions: predictionOptionsFor(entry, frame),
       });
     }
@@ -466,6 +517,9 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     const hasHevc = codecs.has('hevc');
     const hasNonAvc = codecs.has('hevc') || codecs.has('vvc');
     const hasAny = activeFrames.length > 0;
+    for (const tag of $('bitstream-prediction-key').querySelectorAll<HTMLElement>('[data-subtype]')) {
+      tag.hidden = tag.dataset.subtype === 'split' ? !hasHevc : !codecs.has('vvc');
+    }
     const planeY = $<HTMLButtonElement>('bitstream-pred-plane-y');
     const planeC = $<HTMLButtonElement>('bitstream-pred-plane-c');
     const intraBtn = $<HTMLButtonElement>('bitstream-pred-intra');
@@ -481,12 +535,12 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     interBtn.setAttribute('aria-pressed', String(predInterTools && hasNonAvc));
     interBtn.disabled = !hasNonAvc;
     interBtn.title = hasNonAvc ? '' : t(msg('bitstream.predInterOnlyHevcVvc', '仅 HEVC / VVC 导出帧间工具与 PU 明细'));
-    l0Btn.setAttribute('aria-pressed', String(predMvL0 && hasHevc));
-    l0Btn.disabled = !hasHevc;
-    l0Btn.title = hasHevc ? '' : t(msg('bitstream.predMvOnlyHevc', '仅 HEVC 导出逐 PU 运动矢量'));
-    l1Btn.setAttribute('aria-pressed', String(predMvL1 && hasHevc));
-    l1Btn.disabled = !hasHevc;
-    l1Btn.title = hasHevc ? '' : t(msg('bitstream.predMvOnlyHevc', '仅 HEVC 导出逐 PU 运动矢量'));
+    l0Btn.setAttribute('aria-pressed', String(predMvL0 && hasNonAvc));
+    l0Btn.disabled = !hasNonAvc;
+    l0Btn.title = hasNonAvc ? '' : t(msg('bitstream.predMvCodecs', '仅 HEVC / VVC 支持运动矢量'));
+    l1Btn.setAttribute('aria-pressed', String(predMvL1 && hasNonAvc));
+    l1Btn.disabled = !hasNonAvc;
+    l1Btn.title = hasNonAvc ? '' : t(msg('bitstream.predMvCodecs', '仅 HEVC / VVC 支持运动矢量'));
 
     const legend = $('bitstream-pred-legend');
     const items: [string, string][] = [];
@@ -529,7 +583,10 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         const loadingIntra = [...entries.values()].some(e => e.enabled && e.intra && !e.intra.frame && !e.intra.failed);
         const loadingInter = [...entries.values()].some(e => e.enabled && e.inter && !e.inter.frame && !e.inter.failed);
         const intraReason = [...entries.values()].find(e => e.enabled && e.intra?.failed && e.intra.reason)?.intra?.reason;
-        if (loadingIntra) statusText = t(msg('bitstream.predLoadingIntra', '正在读取帧内预测明细…'));
+        const vvc = wantsVvcMotion() && [...entries.values()].find(e => e.enabled && e.vvc)?.vvc;
+        if (vvc) statusText = vvc.failed ? t(msg('ctu.vvFailed', 'VVdeC 分析不可用，可手动导入 JSON。'))
+          : t(msg('ctu.vvLoading', 'VVdeC 正在分析当前帧…'));
+        else if (loadingIntra) statusText = t(msg('bitstream.predLoadingIntra', '正在读取帧内预测明细…'));
         else if (loadingInter) statusText = t(msg('bitstream.predLoadingInter', '正在读取帧间预测明细…'));
         else if (wantsIntraLayer() && intraReason) statusText = intraReason;
       }
@@ -557,8 +614,8 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   $('bitstream-pred-l1').addEventListener('click', () => {
     predMvL1 = !predMvL1; updateDisplay(); render();
   }, { signal: life.signal });
-  $('bitstream-labels').addEventListener('click', () => {
-    labels = !labels;
+  $('bitstream-ctu-grid').addEventListener('click', () => {
+    ctuGrid = !ctuGrid;
     updateDisplay(); render();
   }, { signal: life.signal });
   $('bitstream-boundaries').addEventListener('click', () => {
@@ -574,6 +631,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     return depthLabel();
   }
   function localize() {
+    inspectButton.title = t(msg('ctu.gestures', '左键选块 · Ctrl + 左键拖动画笔'));
     inspectButton.textContent = t(msg('ctu.inspect', '块检查器 · CTU / PU / SAO'));
     const opacityLabel = t(msg('bitstream.opacity','不透明度')), edges = t(msg('bitstream.boundaries','块边界'));
     $('bitstream-grip').setAttribute('aria-label', t(msg('shell.dragToolbar','拖动工具条')));
@@ -588,9 +646,12 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     sizeStyle.querySelector('span')!.textContent = t(msg('bitstream.sizeFillShort', '尺寸填色'));
     sizeStyle.setAttribute('aria-label', sizeFillLabel);
     sizeStyle.setAttribute('data-tooltip', sizeFillLabel);
-    $('bitstream-prediction-key').replaceChildren(...(['intra','inter','skip'] as const).map(key => {
+    $('bitstream-prediction-key').replaceChildren(...(['intra','inter','skip','merge','ibc','split'] as const).map(key => {
       const item = document.createElement('span'), dot = document.createElement('i');
-      dot.style.backgroundColor = blockColor('modes', key); item.append(dot, predictionLabel(key)); return item;
+      if (key === 'split' || key === 'ibc' || key === 'merge') item.dataset.subtype = key;
+      dot.style.backgroundColor = blockColor('modes', key);
+      item.append(dot,
+        key === 'merge' ? 'Merge' : key === 'ibc' ? 'IBC' : key === 'split' ? t(msg('ctu.splitPu', '分区帧间')) : predictionLabel(key)); return item;
     }));
     $('bitstream-pred-plane-label').textContent = t(msg('bitstream.predComponent', '预测分量'));
     $('bitstream-pred-plane-y').textContent = t(msg('bitstream.predLuma', 'Y 亮度'));
@@ -620,7 +681,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     $('bitstream-opacity').setAttribute('aria-label', opacityLabel);
     $('bitstream-boundaries').querySelector('span')!.textContent = edges;
     $('bitstream-boundaries').setAttribute('aria-label', edges);
-    $('bitstream-labels').querySelector('span')!.textContent = t(msg('bitstream.blockLabels', '块内文字'));
+    $('bitstream-ctu-grid').querySelector('span')!.textContent = t(msg('bitstream.ctuGrid', 'CTU 边界'));
     inspector.localize();
     hoverCard.localize();
     showSections();
@@ -632,11 +693,12 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const track = state.tracks.find(track => track.slot === slot);
       if (!track || entries.get(slot)?.sourceId !== `${track.id}:${track.sourceGen}`) destroy(slot);
     }
-    if (inspecting && inspection?.dialog.open) {
+    if (inspecting && inspection) {
       const shown = cached(inspecting.slot);
-      if (state.playing || !shown || interKey(shown) !== inspecting.key) inspection.dialog.close();
+      if (state.playing || !entries.get(inspecting.slot)?.enabled || !shown || interKey(shown) !== inspecting.key) inspection.close();
     }
     const selected = hooks.selected();
+    if (pendingClick) queueMicrotask(resolveSelection);
     inspectButton.disabled = state.playing || state.busy || !entries.get(selected)?.enabled || cached(selected)?.confidence !== 'exact';
     trigger.toggleAttribute('disabled', !state.tracks.some(track=>!track.failure));
     if (!state.tracks.length) { initialized=false; if(open) setOpen(false); }
@@ -644,12 +706,20 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const result=cached(slot);
       if (entry.intra && (state.playing || state.busy || !result || interKey(result) !== entry.intra.key)) stopIntra(entry);
       if (entry.inter && (state.playing || state.busy || !result || interKey(result) !== entry.inter.key)) stopInter(entry);
+      if (entry.vvc && (state.playing || !entry.enabled || !result || entry.vvc.key !== interKey(result) ||
+          (!wantsVvcMotion() && inspecting?.slot !== slot))) stopVvc(entry);
+      if (entry.enabled && wantsVvcMotion() && result?.codec === 'vvc' && result.confidence === 'exact' &&
+          !state.playing && !state.busy) ensureVvc(slot, entry, result);
       automatic(slot,entry);
-      if (result?.confidence === 'exact') { entry.capabilities = result.capabilities; entry.blockDepth = result.blockDepth; }
+      if (result?.confidence === 'exact') {
+        entry.capabilities = result.capabilities;
+        entry.blockDepth = result.blockDepth;
+        entry.partialQp = result.codec === 'vvc' && result.qp.bitDepth === 10;
+      }
       if(result && entry.enabled) {
         ensurePredictions(slot, entry, result);
         entry.overlay?.setDisplay({
-          fill: fill(), boundaries, labels, filter: filter?.slot === slot ? filter : null,
+          fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
           predictions: predictionOptionsFor(entry, result),
         });
         entry.overlay?.setResult(result);
@@ -721,8 +791,8 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     }
     sizeStyle.setAttribute('aria-pressed', String(sizeFill));
     $('bitstream-boundaries').setAttribute('aria-pressed', String(boundaries));
-    $('bitstream-labels').setAttribute('aria-pressed', String(labels));
-    $('bitstream-labels').toggleAttribute('disabled', entries.size === 0);
+    $('bitstream-ctu-grid').setAttribute('aria-pressed', String(ctuGrid));
+    $('bitstream-ctu-grid').toggleAttribute('disabled', entries.size === 0);
     if (mode === 'modes') updatePredictionControls();
     inspector.render(SLOTS.filter(slot => entries.get(slot)?.enabled), hooks.selected(), state.playing || state.busy,
       slot => cached(slot), slot => {
@@ -809,17 +879,40 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     hoverCard.show(tracks, clientX, clientY);
   }
 
+  function resolveSelection() {
+    if (!pendingClick) return;
+    const { slot, key, x, y } = pendingClick;
+    const entry = entries.get(slot);
+    if (!entry?.enabled || lastState.playing || key !== inspectionKey(session.getPresentedFrame(slot))) {
+      pendingClick = undefined;
+      return;
+    }
+    if (lastState.busy || entry.request || !entry.overlay || !cached(slot) || !entry.overlay.ready()) return;
+    pendingClick = undefined;
+    const rect = stages.get(slot)!.getBoundingClientRect();
+    const hit = entry.overlay.hitWithDisplacement(x - rect.left, y - rect.top);
+    if (hit) inspect(slot, hit.coded);
+  }
   for (const [slot, stage] of stages) {
+    let start: PointerEvent | undefined;
+    stage.addEventListener('pointerdown', event => {
+      const layer = drawingLayers.get(slot)!;
+      start = event.button === 0 && event.pointerType !== 'touch' && !event.ctrlKey && !event.metaKey &&
+        !event.altKey && !lastState.busy && !lastState.playing && (layer.hasAttribute('hidden') || layer.matches('[data-tool="pen"]')) &&
+        !(event.target as Element).closest('button,input,select,label,[data-shape-id],[contenteditable]') ? event : undefined;
+    }, { capture: true, signal: life.signal });
     stage.addEventListener('click', event => {
-      if (!event.shiftKey || !entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden')) return;
-      const rect = stage.getBoundingClientRect();
-      const hit = entries.get(slot)?.overlay?.hitWithDisplacement(event.clientX - rect.left, event.clientY - rect.top);
-      if (!hit) return;
-      event.stopPropagation();
-      inspect(slot, hit.coded);
+      const down = start;
+      start = undefined;
+      if (!down || Math.hypot(event.clientX-down.clientX, event.clientY-down.clientY) >= 3 || event.ctrlKey) return;
+      const key = inspectionKey(session.getPresentedFrame(slot));
+      if (!key) return;
+      pendingClick = { slot, key, x: event.clientX, y: event.clientY };
+      if (!entries.get(slot)?.enabled) void run(slot);
+      resolveSelection();
     }, { capture: true, signal: life.signal });
     stage.addEventListener('pointermove', event => {
-      if (!entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden') ||
+      if (inspection || !entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden') ||
           event.pointerType === 'touch' || event.buttons || (event.target as Element).closest('button,input,select')) {
         if (hoverPointer?.slot === slot) clearHover();
         return;
