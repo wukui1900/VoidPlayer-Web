@@ -832,7 +832,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
       }, 'analysis.qualityInspectWorst', { slot: targetSlot, au: worst.picture.au });
     }
   }, { signal });
-  const hit = (event: PointerEvent) => { const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top; if (!inPlot(x)) return null; return points.reduce<Point | null>((best, p) => !best || (mode === 'references' ? Math.hypot(p.x - x, p.y - y) < Math.hypot(best.x - x, best.y - y) : Math.abs(p.x - x) < Math.abs(best.x - x)) ? p : best, null); };
+  const hit = (event: MouseEvent) => { const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top; if (!inPlot(x)) return null; return points.reduce<Point | null>((best, p) => !best || (mode === 'references' ? Math.hypot(p.x - x, p.y - y) < Math.hypot(best.x - x, best.y - y) : Math.abs(p.x - x) < Math.abs(best.x - x)) ? p : best, null); };
   const activate = (point: Point) => {
     if (!data) return;
     if (point.picture) {
@@ -879,6 +879,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
   }, { signal });
   canvas.addEventListener('blur', () => { if (!host.closest('.analysis-charts')?.matches(':hover')) clearHover(); }, { signal });
   canvas.addEventListener('click', event => {
+    if (event.detail === 2) return;
     if (event.detail > 0 && typeof document !== 'undefined' && document.activeElement === canvas) canvas.blur();
     const x = event.clientX - canvas.getBoundingClientRect().left;
     if (headerGeometry && Math.abs(x - headerGeometry.x) <= headerGeometry.width / 2) { showHeader(event.clientX, event.clientY); drawSoon(); return; }
@@ -919,7 +920,15 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
       viewport.set(next.start, next.end); drawSoon();
     },
   });
-  canvas.addEventListener('dblclick', event => { event.preventDefault(); resetView(); drawSoon(); }, { signal });
+  canvas.addEventListener('dblclick', event => {
+    event.preventDefault();
+    const point = hit(event);
+    if (point) {
+      if (event.detail === 0) activate(point);
+      return;
+    }
+    resetView(); drawSoon();
+  }, { signal });
   const observer = new ResizeObserver(drawSoon); observer.observe(plot);
   signal.addEventListener('abort', () => { observer.disconnect(); if (raf) cancelAnimationFrame(raf); if (pointerRaf) cancelAnimationFrame(pointerRaf); pendingPointer = null; }, { once: true });
   function matchingPoint(value: ChartHover): Point | null {

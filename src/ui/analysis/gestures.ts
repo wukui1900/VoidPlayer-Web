@@ -62,7 +62,9 @@ export function installAnalysisGestures(options: {
   // Pointer clicks/drags on the chart seek or zoom without stealing arrow keys from frame stepping.
   // Blur any previously focused control (such as a search or time input) since preventDefault skips default focus shift.
   // Keyboard users still reach the chart via Tab/.focus() to inspect with arrows/Enter.
+  let repeatClick = false;
   canvas.addEventListener('mousedown', event => {
+    repeatClick = event.detail === 2;
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     event.preventDefault();
   }, { signal });
@@ -70,6 +72,7 @@ export function installAnalysisGestures(options: {
   canvas.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !scene.open || !scene.selectedTracks().length) return;
     if (typeof document !== 'undefined' && document.activeElement === canvas) canvas.blur();
+    repeatClick = false;
     pressX = event.clientX;
     pressT = canvasT(event.clientX);
     selecting = false;
@@ -127,6 +130,10 @@ export function installAnalysisGestures(options: {
       return;
     }
     scene.rubber = null;
+    if (!repeatClick) activateAt(event);
+  }, { signal });
+
+  function activateAt(event: MouseEvent) {
     const picked = pickAt(event.clientX, event.clientY);
     // Shift+单击冻结/解冻当前检查，不改变播放状态：已冻结时只解冻，
     // 不在点击位置重新冻结（再次 Shift+单击必须可逆）。
@@ -139,7 +146,7 @@ export function installAnalysisGestures(options: {
       pinInspection(directTargetFromGlyph(picked));
       return;
     }
-    // 单击只定位到展示 PTS，不改变视图范围（缩放走框选/滚轮/双击）；
+    // 单击只定位到展示 PTS，不改变视图范围（缩放走框选/滚轮/双击空白）；
     // 样本与区间桶都按其主样本定位（桶峰值走 session 有界定位）；空白不定位。
     if (picked && picked.kind === 'sample') {
       const g = picked as SampleGlyph;
@@ -205,7 +212,7 @@ export function installAnalysisGestures(options: {
     }
     // 单击不重绘底图；高亮随 hover 已在覆盖层更新。
     refreshOverlay();
-  }, { signal });
+  }
 
   canvas.addEventListener('pointerleave', event => {
     if (options.retainHoverOnLeave?.(event)) {
@@ -248,7 +255,14 @@ export function installAnalysisGestures(options: {
     },
   });
 
-  canvas.addEventListener('dblclick', () => setView(null), { signal });
+  canvas.addEventListener('dblclick', event => {
+    event.preventDefault();
+    if (event.shiftKey) return;
+    if (!pickAt(event.clientX, event.clientY)) { setView(null); return; }
+    // A native double click has already sought on the first pointer release.
+    if (!repeatClick) activateAt(event);
+    repeatClick = false;
+  }, { signal });
 
   canvas.addEventListener('keydown', event => {
     if (!scene.lastModel) return;

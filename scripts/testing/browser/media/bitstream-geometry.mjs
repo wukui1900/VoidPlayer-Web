@@ -68,7 +68,7 @@ await withBrowserFixture({ caseName, engine, roots: [directory],
                 const toggle = page.locator('#bitstream-tracks [data-slot="A"]');
                 if (await toggle.getAttribute('aria-pressed') !== 'true')
                     await toggle.click();
-                await page.locator('#bitstream-mode [data-mode="sizes"]').click();
+                if (await page.locator('#bitstream-mode [data-mode="sizes"]').getAttribute('aria-pressed') !== 'true') await page.locator('#bitstream-mode [data-mode="sizes"]').click();
                 if (await page.locator('#bitstream-boundaries').getAttribute('aria-pressed') !== 'true') await page.locator('#bitstream-boundaries').click();
                 await page.locator('#bitstream-overlay-A').waitFor({ state: 'visible' });
                 // B gives split mode a real second track. The oracle below uses only fixture
@@ -451,7 +451,7 @@ await withBrowserFixture({ caseName, engine, roots: [directory],
     // Verify Elecard-style prediction controls: intra directions, Y/CbCr chroma tree switch, VVC tools and HEVC L0/L1 MVs.
     checkpoint('elecard-prediction-intra-chroma');
     await page.locator('#toggle-analysis-overlay').click();
-    await page.locator('#bitstream-mode [data-mode="modes"]').click();
+    if (await page.locator('#bitstream-mode [data-mode="modes"]').getAttribute('aria-pressed') !== 'true') await page.locator('#bitstream-mode [data-mode="modes"]').click();
     await page.locator('#bitstream-pred-intra').click();
     await page.waitForFunction(() => ['A', 'B'].every(slot => {
         const el = document.querySelector(`#bitstream-overlay-${slot}`);

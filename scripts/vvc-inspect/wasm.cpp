@@ -14,6 +14,11 @@ extern "C" void vpWord(int value) {
 }
 extern "C" {
 EMSCRIPTEN_KEEPALIVE int start(int au) {
+  if (decoder) {
+    if (vvdec_decoder_close(decoder) != VVDEC_OK) return 0;
+    decoder = nullptr;
+  }
+  data.clear();
   target = au;
   vvdecParams params;
   vvdec_params_default(&params);

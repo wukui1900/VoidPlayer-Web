@@ -46,7 +46,24 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
 
   const sharedAxisHost = document.createElement('div'); sharedAxisHost.className = 'analysis-shared-axis'; sharedAxisHost.hidden = true;
   const sharedAxis = document.createElement('canvas'); sharedAxis.id = 'analysis-shared-axis'; sharedAxis.setAttribute('aria-hidden', 'true');
-  sharedAxisHost.append(sharedAxis); charts.after(sharedAxisHost);
+  const pan = document.createElement('input');
+  pan.type = 'range';
+  pan.id = 'analysis-pan';
+  pan.step = '1';
+  let panFrame = 0;
+  pan.addEventListener('input', () => {
+    if (panFrame) return;
+    panFrame = requestAnimationFrame(() => {
+      panFrame = 0;
+      if (!isOpen() || pan.disabled || !hasTracks()) return;
+      const { start, end } = viewRange();
+      const next = panTimeRange(start, end, pan.valueAsNumber - start, domainBounds(end-start));
+      clearSharedHover();
+      setView(next.start, next.end);
+    });
+  }, { signal });
+  signal.addEventListener('abort', () => cancelAnimationFrame(panFrame), { once:true });
+  sharedAxisHost.append(sharedAxis, pan); charts.after(sharedAxisHost);
   const rangeNavigation = document.createElement('div'); rangeNavigation.className = 'analysis-range-navigation';
   // 区间轨道没有刻度标签：只留一点边距，把手和胶囊贴近面板两侧。
   const RAIL_INSET = 10;
@@ -384,6 +401,17 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
     if (!isOpen() || sharedAxisHost.hidden || !sharedAxisCtx || !rangeAxisCtx) { sharedAxisSignature = ''; return; }
     const width = Math.max(1, Math.floor(charts.clientWidth));
     const range = viewRange(), domain = dataDomainBounds(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    const span = range.end - range.start, bounds = domainBounds(span);
+    const travel = Math.max(0, bounds.end - bounds.start - span);
+    if (!panFrame) {
+      pan.min = String(bounds.start);
+      pan.max = String(bounds.start + travel);
+      pan.value = String(range.start);
+      pan.disabled = !hasTracks() || travel < 1;
+      pan.style.setProperty('--thumb', Math.max(24, width * span / Math.max(1, span + travel)) + 'px');
+      pan.setAttribute('aria-label', t(msg('analysis.panVisibleRange', '平移图表可见区间')));
+      pan.setAttribute('aria-valuetext', formatAxis(range.start) + ' – ' + formatAxis(range.end));
+    }
     const palette = colors(), slots = slotColors();
     const coverage = selectedTracks().map(track => ({ track, state: session.getBitstreamAnalysisState(track.slot) }));
     const signature = JSON.stringify([width, range, domain, dpr, palette, coverage.map(({ track, state }) => [track.slot, state.stream, state.completedStream])]);

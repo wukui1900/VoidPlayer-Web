@@ -81,7 +81,13 @@ export function createAnalysisOverlay(
     delete canvas.dataset.picture;
     delete canvas.dataset.labels;
   };
+  let visible = true;
   const draw = () => {
+    if (!visible) {
+      canvas.hidden = hover.hidden = true;
+      lastDraw = null;
+      return;
+    }
     if (
       !result ||
       !token?.picture ||
@@ -369,12 +375,14 @@ export function createAnalysisOverlay(
       draw();
     },
     setDisplay(value: {
+      visible?: boolean;
       fill: FillMode;
       boundaries: boolean;
       ctuGrid: boolean;
       filter?: BlockFilter | null;
       predictions?: PredictionOverlayOptions | null;
     }) {
+      visible = value.visible ?? true;
       filter = value.filter ?? null;
       fill = value.fill;
       boundaries = value.boundaries;

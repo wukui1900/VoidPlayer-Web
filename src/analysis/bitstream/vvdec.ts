@@ -5,6 +5,18 @@ import type { RandomAccessInput } from '../../../shared/media/io/range-reader.ts
 // Scoped to a single track generation. Retain compact worker output, never
 // decoder heaps or expanded CTU objects. Revalidate on each presentation.
 export type VvcHistory = Map<string, { words: Int32Array; prefixHash: number }>;
+// Only successful, idle workers may be reused. In-flight cancellation always
+// terminates the worker, including native code that cannot observe AbortSignal.
+type WarmWorker = { worker: Worker; timer: ReturnType<typeof setTimeout>; file?: Blob; version: string };
+const idle = new WeakMap<VvcHistory, WarmWorker>();
+export function releaseVvcWorker(history?: VvcHistory) {
+  const current = history && idle.get(history);
+  if (!history || !current) return;
+  clearTimeout(current.timer);
+  idle.delete(history);
+  current.worker.terminate();
+}
+
 export async function analyzeVvc(input: { source: RandomAccessInput; annex: boolean },
   frame: ReadonlyAnalysisResult, signal: AbortSignal, history?: VvcHistory): Promise<SaoTrace> {
   signal.throwIfAborted();
@@ -15,12 +27,26 @@ export async function analyzeVvc(input: { source: RandomAccessInput; annex: bool
     history!.set(key, hit);
     return unpackVvcTrace(hit.words, hit.prefixHash, frame);
   }
-  const worker = new Worker(new URL('./vvdec-worker.ts', import.meta.url), { type: 'module' });
+  const file = 'file' in input.source ? input.source.file : undefined;
+  const version = frame.picture.sourceVersion;
+  let warm = history && idle.get(history);
+  if (warm && (warm.file !== file || warm.version !== version)) {
+    releaseVvcWorker(history);
+    warm = undefined;
+  }
+  if (warm && history) {
+    clearTimeout(warm.timer);
+    idle.delete(history);
+  }
+  let successful = false;
+  const worker = warm?.worker ?? new Worker(new URL('./vvdec-worker.ts', import.meta.url), { type: 'module' });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: () => void = () => {};
   try {
     return await new Promise<SaoTrace>((resolve, reject) => {
       timer = setTimeout(() => reject(Error('VVdeC timeout')), 60000);
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
       worker.onerror = worker.onmessageerror = () => reject(Error('VVdeC worker'));
       worker.onmessage = ({ data }) => {
         try {
@@ -38,6 +64,7 @@ export async function analyzeVvc(input: { source: RandomAccessInput; annex: bool
             }
             history.set(key, data);
           }
+          successful = true;
           resolve(trace);
         } catch (error) { reject(error); }
       };
@@ -46,6 +73,11 @@ export async function analyzeVvc(input: { source: RandomAccessInput; annex: bool
     });
   } finally {
     clearTimeout(timer);
-    worker.terminate();
+    signal.removeEventListener('abort', abort);
+    if (successful && history && !signal.aborted) {
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      releaseVvcWorker(history);
+      idle.set(history, { worker, file, version, timer: setTimeout(() => releaseVvcWorker(history), 8000) });
+    } else worker.terminate();
   }
 }

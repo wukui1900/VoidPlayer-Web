@@ -1,5 +1,5 @@
 import { installStreamInfo } from './stream-info.ts';
-import { analyzeVvc, type VvcHistory } from '../analysis/bitstream/vvdec.ts';
+import { analyzeVvc, releaseVvcWorker, type VvcHistory } from '../analysis/bitstream/vvdec.ts';
 import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
@@ -76,6 +76,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   const stages = new Map(SLOTS.map(slot => [slot, canvases[slot].closest<HTMLElement>('.frame-stage')!]));
   const drawingLayers = new Map(SLOTS.map(slot => [slot, stages.get(slot)!.querySelector('.drawing-layer')!]));
   const viewport = panel.closest<HTMLElement>('.viewport-surface')!;
+  let showOverlay = true;
   const fill = (): FillMode => mode === 'sizes' ? 'none' : mode;
   host.innerHTML = `
     <div class="viewport-tool-head">
@@ -144,7 +145,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   let inspection: ReturnType<typeof inspectCtu> | undefined;
   let inspecting: { slot: Slot; key: string } | undefined;
   function wantsVvcData() {
-    return mode === 'modes';
+    return showOverlay && mode === 'modes';
   }
   function stopVvc(entry: Entry) {
     entry.vvc?.controller.abort();
@@ -250,6 +251,16 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   }
   for (const button of modeButtons) button.onclick = () => {
     const next = button.dataset.mode as Dimension;
+    if (mode === next && showOverlay) {
+      showOverlay = false;
+      pendingClick = undefined;
+      clearHover();
+      inspector.clearFilter();
+      updateDisplay();
+      render();
+      return;
+    }
+    showOverlay = true;
     if (next === 'sizes' || next === 'modes') {
       inspector.clearFilter();
       if (next === 'sizes') boundaries = ctuGrid = true;
@@ -260,7 +271,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         entry.overlay?.setCtu(frame, entry.ctu.layer);
       }
       updateDisplay();
-    } else if (mode === next) return;
+    } else if (mode === next) { updateDisplay(); render(); return; }
     const animate = open && !reducedMotion.matches;
     const before = animate ? host.getBoundingClientRect().height : 0;
     stopModeResize();
@@ -318,7 +329,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.focus();
   }, {signal:life.signal});
   function automatic(slot: Slot, entry: Entry) {
-    if (!entry.enabled || lastState.busy || lastState.playing || cached(slot)) return;
+    if (!showOverlay || !entry.enabled || lastState.busy || lastState.playing || cached(slot)) return;
     const state = session.getBitstreamAnalysisState(slot);
     if ((state.state === 'pending' && state.stream?.product !== 'summary') || state.state === 'paused' || state.state === 'unsupported' || entry.request) return;
     // The picture provider plans bounded preroll from a verified closed anchor.
@@ -353,6 +364,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     const entry = entries.get(slot);
     if (hoverPointer?.slot === slot) clearHover();
     if (entry) { stopIntra(entry); stopInter(entry); stopVvc(entry); }
+    releaseVvcWorker(entry?.history);
     entry?.request?.abort(); entry?.overlay?.dispose(); entries.delete(slot);
   }
   function cached(slot: Slot) {
@@ -446,7 +458,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     return request;
   }
   function ensurePredictions(slot: Slot, entry: Entry, frame: ReadonlyAnalysisResult | null) {
-    if (!entry.enabled || lastState.busy || lastState.playing || !frame || frame.confidence !== 'exact') return;
+    if (!showOverlay || !entry.enabled || lastState.busy || lastState.playing || !frame || frame.confidence !== 'exact') return;
     const key = interKey(frame);
     // Serialize per-slot prediction requests so prediction-intra and prediction-inter
     // never cancel each other inside ReviewSession.runBitstreamTask.
@@ -466,7 +478,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       entry.overlay = createAnalysisOverlay(session, slot, canvases[slot], () => { scheduleHover(); resolveSelection(); });
       const result = cached(slot);
       entry.overlay.setDisplay({
-        fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
+        visible: showOverlay, fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
         predictions: predictionOptionsFor(entry, result),
       });
       entry.overlay.setOpacity(opacity / 100);
@@ -485,6 +497,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       stopIntra(entry);
       stopInter(entry);
       stopVvc(entry);
+      releaseVvcWorker(entry.history);
       entry.history?.clear();
       entry.ctu = undefined;
       entry.overlay?.dispose(); entry.overlay = undefined;
@@ -503,7 +516,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const frame = cached(slot);
       ensurePredictions(slot, entry, frame);
       entry.overlay?.setDisplay({
-        fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
+        visible: showOverlay, fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
         predictions: predictionOptionsFor(entry, frame),
       });
     }
@@ -633,6 +646,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     const selected = hooks.selected();
     if ((!initialized || !entries.size) && state.tracks.some(track => track.slot === selected && !track.failure && track.frame)) {
       initialized = true;
+      showOverlay = true;
       mode = 'modes';
       inspector.setDimension(mode);
       setVisibility(selected, true);
@@ -644,6 +658,11 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     trigger.toggleAttribute('disabled', !state.tracks.some(track=>!track.failure));
     if (!state.tracks.length) { initialized=false; if(open) setOpen(false); }
     for(const [slot,entry] of entries) {
+      if (entry.request && entry.requestedKey && entry.requestedKey !== inspectionKey(session.getPresentedFrame(slot))) {
+        entry.request.abort();
+        entry.request = undefined;
+        entry.requestedKey = undefined;
+      }
       const result=cached(slot);
       if (entry.intra && (state.playing || state.busy || !result || interKey(result) !== entry.intra.key)) stopIntra(entry);
       if (entry.inter && (state.playing || state.busy || !result || interKey(result) !== entry.inter.key)) stopInter(entry);
@@ -660,7 +679,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       if(result && entry.enabled) {
         ensurePredictions(slot, entry, result);
         entry.overlay?.setDisplay({
-          fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
+          visible: showOverlay, fill: fill(), boundaries, ctuGrid, filter: filter?.slot === slot ? filter : null,
           predictions: predictionOptionsFor(entry, result),
         });
         entry.overlay?.setResult(result);
@@ -723,7 +742,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     for (const button of modeButtons) {
       const key = button.dataset.mode as Dimension;
       button.disabled = key !== 'sizes' && !active.some(entry => supports(entry, key));
-      button.setAttribute('aria-pressed', String(key === mode));
+      button.setAttribute('aria-pressed', String(showOverlay && key === mode));
     }
     $('bitstream-boundaries').setAttribute('aria-pressed', String(boundaries));
     $('bitstream-ctu-grid').setAttribute('aria-pressed', String(ctuGrid));
@@ -757,7 +776,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       entry.result = result; entry.resultKey = tokenKey(requested) ?? undefined;
       if (tokenKey(session.getPresentedFrame(slot)) === entry.resultKey) entry.overlay?.setResult(result);
     } catch (error) {
-      if (entries.get(slot) === entry) entry.message = bitstreamReasonText(controller.signal.aborted ? 'cancelled' : failureInfo(error).code);
+      if (entries.get(slot) === entry && entry.request === controller && !controller.signal.aborted) entry.message = bitstreamReasonText(failureInfo(error).code);
     } finally {
       if (entry.request === controller) entry.request = undefined;
       render();
@@ -835,7 +854,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     let start: PointerEvent | undefined;
     stage.addEventListener('pointerdown', event => {
       const layer = drawingLayers.get(slot)!;
-      start = event.button === 0 && event.pointerType !== 'touch' && !event.ctrlKey && !event.metaKey &&
+      start = showOverlay && event.button === 0 && event.pointerType !== 'touch' && !event.ctrlKey && !event.metaKey &&
         !event.altKey && !lastState.busy && !lastState.playing && (layer.hasAttribute('hidden') || layer.matches('[data-tool="pen"]')) &&
         !(event.target as Element).closest('button,input,select,label,[data-shape-id],[contenteditable]') ? event : undefined;
     }, { capture: true, signal: life.signal });
@@ -850,7 +869,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       resolveSelection();
     }, { capture: true, signal: life.signal });
     stage.addEventListener('pointermove', event => {
-      if (inspection || !entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden') ||
+      if (!showOverlay || inspection || !entries.get(slot)?.enabled || !drawingLayers.get(slot)!.hasAttribute('hidden') ||
           event.pointerType === 'touch' || event.buttons || (event.target as Element).closest('button,input,select')) {
         if (hoverPointer?.slot === slot) clearHover();
         return;
@@ -873,6 +892,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     if (!lastState.tracks.some(track => track.slot === slot && !track.failure)) return;
     initialized = true;
     setVisibility(slot, true);
+    showOverlay = true;
     sections.get('quality')!.frame = true;
     selectMode('quality');
     inspector.selectSlot(slot);

@@ -16,17 +16,23 @@ interface Decoder {
 
 type Request = { source: RandomAccessInput; annex: boolean; au: number; start: number; version: string; url: string };
 
+let decoder: Decoder | undefined;
+let localInput: Awaited<ReturnType<typeof openAnalysisInput>> | undefined;
+
 async function decode({ source, annex, au, start, version, url }: Request) {
   const reader = new RangeReader(source);
   const signal = new AbortController().signal;
-  const input = annex ? await openJsPacketAnalysisInput('annexb', reader, version, signal)
-    : await openAnalysisInput(reader, signal);
+  // The owner restricts reuse to the same immutable Blob and source generation.
+  // URL inputs retain the normal range validation on every request.
+  const input = localInput ?? (annex ? await openJsPacketAnalysisInput('annexb', reader, version, signal)
+    : await openAnalysisInput(reader, signal));
+  if ('file' in source) localInput = input;
   try {
     if (input.codec !== 'vvc' || start > au || au - start > 2048) throw Error('VVC range');
     await input.ensure?.(au);
     const description = input.configurations[input.packets[au].configuration];
     const create = (await import(/* @vite-ignore */ url)).default;
-    const core: Decoder = await create();
+    const core: Decoder = decoder ??= await create();
     if (!core._start(au - start)) throw Error('VVdeC initialization');
     let count = 0, prefixHash: number | undefined;
     function feed(bytes: Uint8Array, offset: number, size: number) {
@@ -56,7 +62,7 @@ async function decode({ source, annex, au, start, version, url }: Request) {
     if (count <= 0 || prefixHash === undefined) throw Error('Missing VVdeC picture');
     const begin = core._output() >>> 2;
     return { words: core.HEAP32.slice(begin, begin + count), prefixHash };
-  } finally { input.close(); }
+  } finally { if (!localInput) input.close(); }
 }
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {

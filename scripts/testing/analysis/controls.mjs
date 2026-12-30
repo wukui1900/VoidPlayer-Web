@@ -63,7 +63,8 @@ export async function createAnalysisControls(page) {
 
     const setMode = async mode => {
       const partition = ['blocks', 'none', 'sizes'].includes(mode);
-      await page.locator(`#bitstream-mode [data-mode="${partition ? 'sizes' : mode}"]`).click();
+      const button = page.locator(`#bitstream-mode [data-mode="${partition ? 'sizes' : mode}"]`);
+      if (await button.getAttribute('aria-pressed') !== 'true') await button.click();
     };
 
     const stable = () =>

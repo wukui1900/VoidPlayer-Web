@@ -414,13 +414,19 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
             return {start, midpoint, end:host.getBoundingClientRect().height};
           });
           assert.ok(resize && resize.start < resize.midpoint && resize.midpoint < resize.end,
-            `switching modes with both fold states unchanged animates the legend height: ${JSON.stringify(resize)}`);
+            `switching modes with both fold states unchanged animates the control height: ${JSON.stringify(resize)}`);
           await setMode('none');
         }
         assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','编码大小','质量劣化']);
         assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').count() === 0, 'no tree depth overlay');
         await setMode('modes');
         assert.equal(await page.locator('#analysis-overlay-panel .bitstream-legend').count(), 0);
+        const predictionButton = page.locator('#bitstream-mode [data-mode="modes"]');
+        await predictionButton.click();
+        assert.equal(await page.locator('#bitstream-mode [aria-pressed=true]').count(), 0);
+        assert.ok(await page.locator('#bitstream-overlay-A').isHidden());
+        await predictionButton.click();
+        await page.locator('#bitstream-overlay-A').waitFor({state:'visible'});
         await fold(frameToggle, true);
         await chooseTrack('A');
         assert.equal(await drawer.locator('select, input[type="checkbox"]').count(), 0, 'uses project menus and exports details by default');
@@ -747,7 +753,8 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
                   return {visible:!host.hidden,height:fixed.height,bottom:fixed.bottom,panelBottom:panel.bottom,top:fixed.top,chartsBottom:area.bottom,range:[axis.dataset.viewStart,axis.dataset.viewEnd],domain:[axis.dataset.axisStart,axis.dataset.axisEnd],right:axis.getBoundingClientRect().left+Number(axis.dataset.plotRight),
                     plots:[...document.querySelectorAll('#analysis-canvas,.bitstream-diagrams canvas')].filter(c=>!c.hidden && c.getClientRects().length).map(c=>({inline:c.dataset.timeAxis,range:[c.dataset.axisStart,c.dataset.axisEnd],right:c.getBoundingClientRect().left+Number(c.dataset.plotRight)}))};
                 });
-                assert.ok(axis.visible && axis.height===22 && Math.abs(axis.bottom-axis.panelBottom)<=1 && Math.abs(axis.top-axis.chartsBottom)<=1,`${selected}: chart time axis remains outside the scroll area at the panel bottom`);
+                assert.ok(await page.locator('#analysis-pan').isVisible());
+                assert.ok(axis.visible && axis.height===36 && Math.abs(axis.bottom-axis.panelBottom)<=1 && Math.abs(axis.top-axis.chartsBottom)<=1,`${selected}: chart time axis remains outside the scroll area at the panel bottom`);
                 assert.ok(axis.plots.length && axis.plots.every(c=>c.inline==='false' && Math.abs(c.right-axis.right)<1 && JSON.stringify(c.range)===JSON.stringify(axis.range)),`${selected}: all plots use one fixed time axis and range`);
                 assert.ok(+axis.domain[0] <= +axis.range[0] && +axis.domain[1] >= +axis.range[1], 'fixed progress bar covers the whole source and contains the visible chart window');
                 // The complete plots belong to the outer scroller; the overview never clips its last row.
