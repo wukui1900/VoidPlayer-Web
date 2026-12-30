@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { AdminError } from './admin-error.ts';
 import { closeResources } from './shutdown.ts';
 import { mediaIndexIdentityKey } from '../shared/media/indexing/media-index-identity.ts';
+import { isRecord } from '../shared/utils/values.ts';
+import { indexInteger } from '../shared/media/indexing/index-stream-events.ts';
 import type { MediaIndexIdentity } from '../shared/media/indexing/media-index-identity.ts';
-import type { FrameIndexOperation, FrameIndexCallArgs, FrameIndexResult, FrameIndexResponse, FrameIndexBuildRequest, FrameIndexBuildInput } from './frame-index-protocol.ts';
+import type { FrameIndexOperation, FrameIndexCallArgs, FrameIndexResult, FrameIndexResponse, FrameIndexBuildRequest, FrameIndexBuildInput, FrameIndexBuildResult } from './frame-index-protocol.ts';
 
 type PendingRequest = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 export interface FrameIndexBuildPolicy {
@@ -37,20 +39,34 @@ export function frameIndexBuildPolicy(env: NodeJS.ProcessEnv = process.env): Fra
   if (policy.absoluteTimeoutMs <= policy.idleTimeoutMs) throw new Error('VOIDPLAYER_INDEX_ABSOLUTE_TIMEOUT_MS must exceed the idle timeout.');
   return policy;
 }
-type IndexBuildProgress = { phase: 'scan'; packets: number; scannedBytes: number; totalBytes: number; bytesRead?: number };
+type IndexBuildProgress = {
+  phase: 'scan'; packets: number; scannedBytes: number; totalBytes: number; bytesRead?: number; tsBatch?: unknown;
+};
+function buildProgress(value: unknown, size: number): value is IndexBuildProgress {
+  return isRecord(value) && value.phase === 'scan' && indexInteger(value.packets)
+    && value.totalBytes === size && indexInteger(value.scannedBytes) && value.scannedBytes <= size
+    && (value.bytesRead === undefined || indexInteger(value.bytesRead));
+}
+
+function buildResult(value: unknown, epoch: number): value is FrameIndexBuildResult {
+  return isRecord(value) && typeof value.built === 'boolean' && indexInteger(value.epoch)
+    && (!value.built || value.epoch === epoch) && (value.profile === undefined || isRecord(value.profile));
+}
+
 type ProgressListener = (progress: IndexBuildProgress) => void;
 type BuildUpdateListener = () => void;
 type QueuedBuild = {
   key: string;
   request: FrameIndexBuildRequest;
-  promise: Promise<any>;
-  resolve(value: any): void;
+  promise: Promise<FrameIndexBuildResult>;
+  resolve(value: FrameIndexBuildResult): void;
   reject(error: Error): void;
   listeners: Set<ProgressListener>;
   updateListeners: Set<BuildUpdateListener>;
   buildId: string;
   policy: FrameIndexBuildPolicy;
   latestProgress?: IndexBuildProgress;
+  tsStartup?: unknown;
 };
 
 /** Cache I/O and bounded, identity-deduplicated media-index builds use separate
@@ -185,7 +201,7 @@ export class FrameIndexJobs {
     });
   }
 
-  buildIndex(request: FrameIndexBuildInput, options: FrameIndexBuildOptions = {}): Promise<any> {
+  buildIndex(request: FrameIndexBuildInput, options: FrameIndexBuildOptions = {}): Promise<FrameIndexBuildResult> {
     const handle = this.startBuild(request, options);
     return handle.promise;
   }
@@ -199,7 +215,9 @@ export class FrameIndexJobs {
     if (options.onUpdate) job.updateListeners.add(options.onUpdate);
     if (options.onProgress) {
       job.listeners.add(options.onProgress);
-      if (job.latestProgress) options.onProgress(job.latestProgress);
+      // POST and GET are separate. Preserve the first verified group for a
+      // late join even if subsequent progress already replaced the event.
+      if (job.latestProgress) options.onProgress(job.tsStartup ? { ...job.latestProgress, tsBatch: job.tsStartup } : job.latestProgress);
     }
     return {buildId:job.buildId,promise:job.promise,unsubscribe:() => {
       if (options.onUpdate) job.updateListeners.delete(options.onUpdate);
@@ -232,8 +250,8 @@ export class FrameIndexJobs {
     if (this.activeBuilds >= this.maxConcurrentBuilds && this.buildQueue.length >= this.maxQueuedBuilds) {
       throw new AdminError(503, '索引构建队列已满，请稍后重试。');
     }
-    let resolve!: (value: any) => void, reject!: (error: Error) => void;
-    const promise = new Promise<any>((res, rej) => { resolve = res; reject = rej; });
+    let resolve!: (value: FrameIndexBuildResult) => void, reject!: (error: Error) => void;
+    const promise = new Promise<FrameIndexBuildResult>((res, rej) => { resolve = res; reject = rej; });
     this.recentBuilds.delete(key);
     const buildId = randomUUID();
     const job: QueuedBuild = { key, request: { ...request, buildId }, promise, resolve, reject,
@@ -254,6 +272,10 @@ export class FrameIndexJobs {
   }
 
   private notifyBuildProgress(job: QueuedBuild, progress: IndexBuildProgress) {
+    // Playback hints stay opaque until the browser validates source identity,
+    // packet geometry and continuity against its own accepted prefix.
+    const hint = progress.tsBatch;
+    if (isRecord(hint) && Array.isArray(hint.packets) && isRecord(hint.packets[0]) && hint.packets[0].au === 0) job.tsStartup = hint;
     job.latestProgress = progress;
     for (const listener of job.listeners) {
       try { listener(progress); } catch {}
@@ -276,7 +298,7 @@ export class FrameIndexJobs {
     }
   }
 
-  private runBuild(request: FrameIndexBuildRequest, policy: FrameIndexBuildPolicy, onProgress: ProgressListener, onUpdate: () => void): Promise<any> {
+  private runBuild(request: FrameIndexBuildRequest, policy: FrameIndexBuildPolicy, onProgress: ProgressListener, onUpdate: () => void): Promise<FrameIndexBuildResult> {
     let worker: Worker;
     try {
       worker = this.createBuildWorker({database:this.database,coreDir:this.coreDir});
@@ -291,22 +313,25 @@ export class FrameIndexJobs {
         clearTimeout(idleTimer);
         idleTimer = setTimeout(() => finish(new AdminError(503, '媒体索引构建进度停滞。')), policy.idleTimeoutMs);
       };
-      const finish = (error?: Error, value?: unknown) => {
+      const finish = (error?: Error, value?: FrameIndexBuildResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(idleTimer);
         clearTimeout(absoluteTimer);
         // Hold both the build slot and index executor ownership until physical exit.
         void this.stopWorker(worker).then(() => {
-          if (error) reject(error); else resolve(value);
+          if (value) resolve(value);
+          else reject(error ?? new Error('索引构建结果无效。'));
         }, stopError => reject(stopError));
       };
       resetIdleTimer();
       absoluteTimer = setTimeout(() => finish(new AdminError(503, '媒体索引构建超过绝对安全期限。')), policy.absoluteTimeoutMs);
-      worker.on('message', (result: { type?: string; data?: unknown; value?: unknown; error?: string; status?: number;code?:string }) => {
+      worker.on('message', (result: unknown) => {
         if (settled) return;
+        if (!isRecord(result)) return finish(new Error('索引构建消息无效。'));
         if (result.type === 'progress') {
-          const progress = result.data as IndexBuildProgress;
+          const progress = result.data;
+          if (!buildProgress(progress, request.size)) return finish(new Error('索引构建进度无效。'));
           if (progress.bytesRead !== undefined && (!Number.isSafeInteger(progress.bytesRead) || progress.bytesRead<0
             || progress.bytesRead>Math.min(Number.MAX_SAFE_INTEGER,request.size*4+32*1024*1024))) { finish(new AdminError(503,'JS 索引读取进度预算无效。'));return; }
           if (progress.packets > latestPackets || progress.scannedBytes > latestScannedBytes
@@ -319,17 +344,23 @@ export class FrameIndexJobs {
           try { onProgress(progress); } catch {}
           return;
         }
-        if (result.type === 'manifest' || result.type === 'batch' || result.type === 'complete') { onUpdate(); return; }
-        if (result.error) finish(new AdminError(result.status ?? 500, result.error,result.code));
-        else {
-          const value = result.value as { built?: boolean; profile?: Record<string, unknown> } | undefined;
-          if (value?.built && value.profile) {
-            serverLog.info('frame-index-build-profile', { mediaId: request.id, mediaVersion: request.version,
-              buildId: request.buildId, identity: request.identity, ...value.profile,
-            });
-          }
-          finish(undefined, result.value);
+        if (result.type === 'manifest' || result.type === 'batch' || result.type === 'complete') {
+          if (!isRecord(result.data) || result.data.buildId !== request.buildId) return finish(new Error('索引构建任务标识无效。'));
+          onUpdate();
+          return;
         }
+        if (typeof result.error === 'string') {
+          const status = indexInteger(result.status, 400) && result.status <= 599 ? result.status : 500;
+          return finish(new AdminError(status, result.error, typeof result.code === 'string' ? result.code : undefined));
+        }
+        const value = result.value;
+        if (result.type !== undefined || !buildResult(value, request.epoch)) return finish(new Error('索引构建结果无效。'));
+        if (value.built && value.profile) {
+          serverLog.info('frame-index-build-profile', { ...value.profile, mediaId: request.id, mediaVersion: request.version,
+            buildId: request.buildId, identity: request.identity,
+          });
+        }
+        finish(undefined, value);
       });
       worker.once('error', error => finish(error instanceof Error ? error : new Error(String(error))));
       worker.once('messageerror', () => finish(new Error('媒体索引构建 Worker 消息无法反序列化。')));

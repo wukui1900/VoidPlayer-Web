@@ -2,14 +2,18 @@ import { rgbaDescription } from '../../shared/media/frame-description.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ReviewSession } from '../../src/session.ts';
-import {getColorOutput,setColorOutput,defaultColorOutput} from '../../shared/color/color-output.ts';
-import {getColorMode,setColorMode,getReferenceDecode,setReferenceDecode} from '../../src/media/policy/color-mode.ts';
+import { SessionConfiguration } from '../../src/session/configuration.ts';
 import { setWasmThreadMode, wasmThreadMode } from '../../src/media/policy/wasm-threads.ts';
 import { minFrameDurationUs, planBackwardStep, planForwardStep, regionValue, timeUs, SLOTS } from '../../shared/review/model.ts';
 import { reviewTools } from '../../src/agent.ts';
 import type { MediaSource } from '../../src/media/contract.ts';
 import type { DecodedFrame } from '../../src/media/contract.ts';
 import type { AnnotationDocument } from '../../shared/review/annotation-record.ts';
+
+function colorSession(colorMode: 'browser' | 'reference', decoder: 'hardware' | 'software' = 'hardware') {
+  const configuration = new SessionConfiguration({ colorMode, referenceDecode: { decoder, depth: 2 } });
+  return new ReviewSession(() => {}, undefined, configuration);
+}
 
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => resolve = r); return { promise, resolve }; }
 test('presentation recovery updates actual output without decoding or advancing identity; stale commits are ignored', async () => {
@@ -35,9 +39,28 @@ test('presentation recovery updates actual output without decoding or advancing 
     assert.equal(session.getState().tracks[0].presentation?.executor, 'webgpu-yuv');
   } finally { await session.dispose(); }
 });
+test('session accounting does not mutate source methods and follows decoder changes in place', async () => {
+  const source = media('protected').source;
+  const original = source.frameAt.bind(source);
+  let decoder = original, draws = 0;
+  source.reconfigureColorMode = async () => {
+    decoder = async pts => ({ ...await original(pts), byteSize: 4242 });
+  };
+  Object.defineProperty(source, 'frameAt', { value: (pts: number) => decoder(pts), writable: false });
+  const counts: number[] = [];
+  const session = new ReviewSession(() => { draws++; counts.push(session.resources.snapshot().frames); });
+  try {
+    await session.load('A', async () => source);
+    await session.setColorMode('reference');
+    await session.seek(40000);
+    assert.equal(draws, 3);
+    assert.deepEqual(counts.slice(-2), [4242, 4242]);
+    assert.equal(session.resources.totalBytes, 0);
+  } finally { await session.dispose(); }
+});
+
 test('reference decoder changes reload tracks and roll back failed depth changes',async()=>{
- const previous=getColorMode(),decode=getReferenceDecode();setColorMode('reference');setReferenceDecode({decoder:'software',depth:2});
- const session=new ReviewSession(()=>{});let fail=false,opens=0;
+ const session = colorSession('reference', 'software');let fail=false,opens=0;
  try{
   await session.load('A',async()=>{opens++;if(fail)throw Error('copy failed');return media('decoder').source;});
   await session.seek(40000);session.addMark({slot:'A',text:'keep'});const before=session.getState();
@@ -45,24 +68,22 @@ test('reference decoder changes reload tracks and roll back failed depth changes
   assert.equal(opens,2);assert.equal(after.positionUs,before.positionUs);assert.equal(after.tracks[0].id,before.tracks[0].id);assert.deepEqual(after.marks,before.marks);
   assert.deepEqual(after.referenceDecode,{decoder:'hardware',depth:4});
   fail=true;await assert.rejects(session.setReferenceDecode({decoder:'hardware',depth:8}),/copy failed/);
-  assert.deepEqual(getReferenceDecode(),{decoder:'hardware',depth:4});assert.deepEqual(session.getState().tracks,after.tracks);
+  assert.deepEqual(session.getState().referenceDecode,{decoder:'hardware',depth:4});assert.deepEqual(session.getState().tracks,after.tracks);
   await assert.rejects(session.setReferenceDecode({decoder:'hardware',depth:3 as 2}),/无效/);
- }finally{await session.dispose();setColorMode(previous);setReferenceDecode(decode);}
+ }finally{await session.dispose();}
 });
 test('color mode reload preserves identity, marks and offset; failed replacement rolls back',async()=>{
- const previous=getColorMode();setColorMode(null);
  const session=new ReviewSession(()=>{});let count=0,fail=false;
  try{
   await session.load('A',async()=>{if(fail)throw Error('unsupported color resource');return media(`version-${++count}`).source;});
   await session.setTrackOffset('A',10000);await session.seek(50000);session.addMark({slot:'A',text:'color check'});
   const before=session.getState();await session.setColorMode('browser');const after=session.getState();
   assert.equal(after.tracks[0].id,before.tracks[0].id);assert.equal(after.tracks[0].offsetUs,10000);assert.equal(after.positionUs,before.positionUs);assert.deepEqual(after.marks,before.marks);
-  fail=true;await assert.rejects(session.setColorMode('reference'),/unsupported/);assert.equal(getColorMode(),'browser');assert.deepEqual(session.getState().tracks,after.tracks);
- }finally{await session.dispose();setColorMode(previous);}
+  fail=true;await assert.rejects(session.setColorMode('reference'),/unsupported/);assert.equal(session.getState().colorMode,'browser');assert.deepEqual(session.getState().tracks,after.tracks);
+ }finally{await session.dispose();}
 });
 test('container sessions reconfigure color mode in place without reopening media',async()=>{
- const previous=getColorMode(),decode=getReferenceDecode();setColorMode('browser');
- const session=new ReviewSession(()=>{}),opened=media('shared-container');let opens=0;
+ const session = colorSession('browser'),opened=media('shared-container');let opens=0;
  const changes:Array<[string,string,number]> = [];
  opened.source.reconfigureColorMode=async(mode,preference)=>{changes.push([mode,preference.decoder,preference.depth]);};
  try{
@@ -72,7 +93,7 @@ test('container sessions reconfigure color mode in place without reopening media
   assert.equal(opens,1);
   assert.deepEqual(changes,[['reference','hardware',4],['browser','software',8]]);
   assert.equal(opened.disposed,0);
- }finally{await session.dispose();setColorMode(previous);setReferenceDecode(decode);}
+ }finally{await session.dispose();}
  assert.equal(opened.disposed,1);
 });
 function media(name = 'A', starts = [0, 40000, 120000, 160000], end = 200000) {
@@ -963,6 +984,38 @@ test('removal that clamps the clock invalidates surviving producers before repos
   } finally { await session.dispose(); }
 });
 
+test('a synchronous pause from the play notification never starts a stale reader', async () => {
+  const fixture = media('pause-before-start');
+  let reads = 0;
+  fixture.source.framesFrom = async function* () { reads++; yield await fixture.source.frameAt(0); };
+  const session = new ReviewSession(() => {});
+  try {
+    await session.load('A', async () => fixture.source);
+    session.subscribe(() => { if (session.getViewState().playing) session.pause(); });
+    await session.play();
+    assert.equal(session.getState().playing, false);
+    assert.equal(reads, 0);
+    assert.equal(session.resources.totalBytes, 0);
+  } finally { await session.dispose(); }
+});
+
+test('a reader that throws on creation is isolated before the first playback tick', { timeout: 2000 }, async () => {
+  const a = media('healthy-reader'), b = media('invalid-reader');
+  b.source.framesFrom = () => { throw new Error('cannot create reader'); };
+  const session = new ReviewSession(() => {});
+  try {
+    await session.load('A', async () => a.source);
+    await session.load('B', async () => b.source);
+    const advanced = new Promise<void>(resolve => session.subscribeProgress(time => { if (time > 0) resolve(); }));
+    await session.play();
+    await advanced;
+    const state = session.getState();
+    assert.equal(state.tracks[0].failure, undefined);
+    assert.match(state.tracks[1].failure!.message, /cannot create reader/);
+    assert.equal(b.disposed, 1);
+  } finally { await session.dispose(); }
+});
+
 test('playback failure records queue and track snapshots before releasing readers', async () => {
   const { getLogEvents } = await import('../../src/logging/log.ts');
   const fixture = media('failure-snapshot');
@@ -1242,9 +1295,7 @@ test('locateAnalysisSample projects to session time and reports honestly (F2)', 
 });
 
 test('restored sources reopen with cancellation and preserve workspace anchors', async () => {
-  const previous = getColorMode(), decode = getReferenceDecode();
-  setColorMode('reference'); setReferenceDecode({ decoder: 'software', depth: 2 });
-  const session = new ReviewSession(() => {});
+  const session = colorSession('reference', 'software');
   try {
     await session.load('A', async () => media('saved').source);
     await session.seek(40000); session.addMark({ slot: 'A', text: 'keep' });
@@ -1260,7 +1311,7 @@ test('restored sources reopen with cancellation and preserve workspace anchors',
     assert.deepEqual(session.getState().marks, before.marks);
     assert.equal(session.getState().tracks[0].id, 'saved');
     assert.equal(session.getState().positionUs, 40000);
-  } finally { await session.dispose(); setColorMode(previous); setReferenceDecode(decode); }
+  } finally { await session.dispose(); }
 });
 
 test('cancelled hung workspace opener frees the queue before its late source arrives', { timeout: 2000 }, async () => {
@@ -1286,9 +1337,7 @@ test('cancelled hung workspace opener frees the queue before its late source arr
 });
 
 test('cancelled color reopen frees the queue and disposes a late decoder once', { timeout: 2000 }, async () => {
-  const previous = getColorMode();
-  setColorMode('browser');
-  const session = new ReviewSession(() => {}), late = media('late-color');
+  const session = colorSession('browser'), late = media('late-color');
   const started = deferred<void>(), pending = deferred<MediaSource>();
   let opens = 0;
   try {
@@ -1299,17 +1348,16 @@ test('cancelled color reopen frees the queue and disposes a late decoder once', 
     const switching = session.setColorMode('reference');
     const rejected = assert.rejects(switching, { name: 'AbortError' });
     await started.promise; session.pause(); await rejected;
-    assert.equal(getColorMode(), 'browser');
+    assert.equal(session.getState().colorMode, 'browser');
     await session.load('B', async () => media('following').source);
     pending.resolve(late.source);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(late.disposed, 1);
-  } finally { await session.dispose(); setColorMode(previous); }
+  } finally { await session.dispose(); }
 });
 
 test('workspace comparison conditions apply before opening; partial recovery skips unavailable sources and preserves annotations', async () => {
-  const previousMode = getColorMode(), previousDecode = getReferenceDecode();
-  const source = new ReviewSession(() => {}), restored = new ReviewSession(() => {});
+  const source = new ReviewSession(() => {}), restored = colorSession('browser', 'software');
   try {
     await source.load('A', async () => media('missing').source);
     await source.load('B', async () => media('available').source);
@@ -1317,9 +1365,8 @@ test('workspace comparison conditions apply before opening; partial recovery ski
     source.addMark({ slot: 'A', text: 'keep missing source annotation' });
     const document = source.exportWorkspace('http://localhost/');
     document.comparison = { version: 1, colorMode: 'reference', referenceDecode: { decoder: 'hardware', depth: 4 }, presentation: 'voidplayer-sdr-v1', outputColorSpace: 'srgb' };
-    setColorMode('browser'); setReferenceDecode({ decoder: 'software', depth: 2 });
-    await restored.restoreWorkspace(document, async info => {
-      assert.equal(getColorMode(), 'reference'); assert.deepEqual(getReferenceDecode(), { decoder: 'hardware', depth: 4 });
+    await restored.restoreWorkspace(document, async (info, _signal, _progress, configuration) => {
+      assert.equal(configuration.colorMode, 'reference'); assert.deepEqual(configuration.referenceDecode, { decoder: 'hardware', depth: 4 });
       if (info.id === 'missing') throw new Error('offline'); return media(info.name).source;
     }, { skipUnavailable: true });
     const state = restored.getState();
@@ -1328,16 +1375,16 @@ test('workspace comparison conditions apply before opening; partial recovery ski
     assert.equal(state.error, null); assert.equal(state.resources.totalBytes, 0);
     assert.equal('relinkTrack' in restored, false);
 
-  } finally { await source.dispose(); await restored.dispose(); setColorMode(previousMode); setReferenceDecode(previousDecode); }
+  } finally { await source.dispose(); await restored.dispose(); }
 });
 test('failed comparison restore rolls back color and decoder conditions', async () => {
-  const mode = getColorMode(), decode = getReferenceDecode(), session = new ReviewSession(() => {});
+  const session = new ReviewSession(() => {}), { colorMode: mode, referenceDecode: decode } = session.getState();
   try {
     await session.load('A', async () => media('retained').source);
     const document = session.exportWorkspace('http://localhost/');
     document.comparison!.colorMode = 'reference'; document.comparison!.referenceDecode = { decoder: 'hardware', depth: 8 };
     await assert.rejects(session.restoreWorkspace(document, async () => { throw Error('offline'); }), /offline/);
-    assert.equal(getColorMode(), mode); assert.deepEqual(getReferenceDecode(), decode);
+    assert.equal(session.getState().colorMode, mode); assert.deepEqual(session.getState().referenceDecode, decode);
     assert.equal(session.getState().tracks[0].id, 'retained');
   } finally { await session.dispose(); }
 });
@@ -1399,19 +1446,17 @@ test('metadata inspection follows source instances, stays muted and does not see
 
 
 test('HDR output changes share the session transaction, export conditions and rollback',async()=>{
-  const previous=getColorMode(),oldOutput=getColorOutput();setColorMode('reference');setColorOutput(defaultColorOutput());
-  const session=new ReviewSession(()=>{});let fail=false,opens=0;
+  const session = colorSession('reference');let fail=false,opens=0;
   try{
     await session.load('A',async()=>{opens++;if(fail)throw Error('HDR replacement failed');return media('hdr').source;});
     await session.seek(40000);session.addMark({slot:'A',text:'preserve'});const before=session.getState();
-    const output=getColorOutput();output.target='hdr';output.preview.sourcePeakNits=4000;
     await reviewTools(session).find(t=>t.name==='set_review_color_output')!.execute({target:'hdr',peakNits:4000});
     const after=session.getState();assert.equal(opens,2);assert.deepEqual(after.marks,before.marks);assert.equal(after.positionUs,before.positionUs);assert.equal(after.tracks[0].id,before.tracks[0].id);
     const exported=session.exportReview().comparison;assert.equal(exported.version,2);assert.equal(exported.outputColorSpace,'display-p3');assert.equal(exported.version===2&&exported.colorOutput.preview.sourcePeakNits,4000);
-    const detached=getColorOutput();detached.preview.sourcePeakNits=10000;assert.equal(getColorOutput().preview.sourcePeakNits,4000);
-    fail=true;await assert.rejects(session.setColorOutput({...getColorOutput(),target:'sdr'}),/HDR replacement failed/);assert.deepEqual(session.getState().colorOutput,after.colorOutput);assert.deepEqual(session.getState().tracks,after.tracks);
-    await assert.rejects(session.setColorOutput({...getColorOutput(),hdrWhiteNits:Infinity}));assert.equal(opens,3);
-  }finally{await session.dispose();setColorMode(previous);setColorOutput(oldOutput);}
+    const detached=session.getState().colorOutput;detached.preview.sourcePeakNits=10000;assert.equal(session.getState().colorOutput.preview.sourcePeakNits,4000);
+    fail=true;await assert.rejects(session.setColorOutput({...session.getState().colorOutput,target:'sdr'}),/HDR replacement failed/);assert.deepEqual(session.getState().colorOutput,after.colorOutput);assert.deepEqual(session.getState().tracks,after.tracks);
+    await assert.rejects(session.setColorOutput({...session.getState().colorOutput,hdrWhiteNits:Infinity}));assert.equal(opens,3);
+  }finally{await session.dispose();}
 });
 
 test('closing and reopening a streaming source terminates its independent worker without changing playback', async () => {
@@ -1530,4 +1575,203 @@ test('workspace open intent cancellation fences session commit and disposes a la
     await rejected; await new Promise(r => setTimeout(r, 0));
     assert.deepEqual(session.getState().marks, [mark]); assert.equal(original.disposed, 0); assert.equal(late.disposed, 1);
   } finally { await session.dispose(); }
+});
+
+for (const cancel of ['external', 'pause', 'load']) {
+  test(`progressive workspace cancellation (${cancel}) releases only its own load hook`, { timeout: 2000 }, async () => {
+    const original = new ReviewSession(() => {}), session = new ReviewSession(() => {});
+    const late = media('late'), preserved = media('preserved');
+    const intent = new AbortController(), started = deferred<void>(), pending = deferred<MediaSource>();
+    try {
+      await original.load('A', async () => media('a').source);
+      await original.load('B', async () => media('b').source);
+      const doc = original.exportWorkspace('http://localhost/');
+      let count = 0;
+      const restoring = session.restoreWorkspace(doc, async () => {
+        if (!count++) return preserved.source;
+        started.resolve(); return pending.promise;
+      }, { signal: intent.signal, progressive: true, skipUnavailable: true });
+      const stopped = assert.rejects(restoring, { name: 'AbortError' });
+      await started.promise;
+      if (cancel === 'external') intent.abort();
+      else if (cancel === 'load') session.cancelLoad();
+      else session.pause();
+      await stopped;
+      pending.resolve(late.source);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(late.disposed, 1);
+      assert.equal(preserved.disposed, 0);
+      assert.equal(session.getState().tracks.length, 1);
+      assert.equal(session.getState().mediaLoad?.state, 'cancelled');
+      assert.equal(session.getState().error, null);
+      // A stale hook would abort the unrelated seek's decode controller.
+      const seeking = session.seek(40_000);
+      session.cancelLoad();
+      await seeking;
+      assert.equal(session.getState().positionUs, 40_000);
+    } finally {
+      await session.dispose();
+      await original.dispose();
+    }
+  });
+}
+
+test('a progressive draw interrupted after frame selection releases the candidate once', async () => {
+  const original = new ReviewSession(() => {}), candidate = media('candidate'), intent = new AbortController();
+  const session = new ReviewSession(() => { intent.abort(); throw intent.signal.reason; });
+  try {
+    await original.load('A', async () => media('a').source);
+    await assert.rejects(session.restoreWorkspace(original.exportWorkspace('http://localhost/'), async () => candidate.source,
+      { signal: intent.signal, progressive: true, skipUnavailable: true }), { name: 'AbortError' });
+    assert.equal(candidate.disposed, 1);
+    assert.equal(session.getState().tracks.length, 0);
+  } finally { await session.dispose(); await original.dispose(); }
+});
+
+test('opening waits for presentation readiness and superseded requests never start', { timeout: 2000 }, async () => {
+  const gate = deferred<void>(), opened: string[] = [];
+  const session = new ReviewSession(() => {}, gate.promise);
+  try {
+    const load = (id: string) => session.load('A', async () => { opened.push(id); return media(id).source; });
+    const cancelled = assert.rejects(load('cancelled'), { name: 'AbortError' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, []);
+    const current = load('current');
+    await cancelled;
+    assert.equal(session.getState().mediaLoad?.state, 'loading');
+    assert.deepEqual(opened, []);
+    gate.resolve();
+    await current;
+    assert.deepEqual(opened, ['current']);
+    assert.equal(session.getState().tracks.length, 1);
+  } finally { gate.resolve(); await session.dispose(); }
+});
+
+test('read-only session views reuse stable media details without cloning per reader or exposing mutable internals', async t => {
+  const session = new ReviewSession((_slot, frame) => { frame.presentedCommit = 1; });
+  const { source } = media('stable');
+  try {
+    await session.load('A', async () => source);
+    const first = session.getViewState().tracks[0], original = first.output!;
+    const clone = t.mock.method(globalThis, 'structuredClone');
+    const parse = t.mock.method(JSON, 'parse');
+    for (let i = 0; i < 20; i++) {
+      session.getViewState();
+      session.getPresentedFrame('A')!.geometry.visibleRect.width = 2;
+    }
+    source.onInfoChange?.();
+    const calls = [clone.mock.callCount(), parse.mock.callCount()];
+    t.mock.restoreAll();
+    assert.deepEqual(calls, [0, 0]);
+    assert.equal(session.getPresentedFrame('A')?.geometry.visibleRect.width, 10);
+    assert.equal(session.getViewState().tracks[0].output, original);
+    assert.throws(() => { original.visibleRect.width++; }, TypeError);
+    const publicState = session.getState();
+    publicState.tracks[0].output!.color.fullRange = false;
+    publicState.tracks[0].frame!.ptsUs++;
+    assert.equal(session.getViewState().tracks[0].output!.color.fullRange, null);
+    assert.equal(session.getViewState().tracks[0].frame!.ptsUs, 0);
+    source.info.output!.visibleRect.width = 8;
+    source.onInfoChange?.();
+    assert.equal(original.visibleRect.width, 10);
+    assert.equal(session.getViewState().tracks[0].output!.visibleRect.width, 8);
+  } finally { await session.dispose(); }
+});
+
+test('UI snapshots share immutable marks without changing public state or leaking across updates', async () => {
+  const session = new ReviewSession(() => {});
+  try {
+    await session.load('A', async () => media('annotated').source);
+    const first = session.addMark({ slot: 'A', text: 'old' });
+    const initial = session.getViewState(), revision = session.marksRevision;
+    assert.ok(Object.isFrozen(initial.marks));
+    assert.ok(Object.isFrozen(initial.marks[0].frame));
+    assert.throws(() => { initial.marks[0].text = 'pollute'; }, TypeError);
+    const publicState = session.getState();
+    publicState.marks[0].text = 'external';
+    publicState.marks.splice(0);
+    assert.equal(session.getState().marks[0].text, 'old');
+    await session.seek(0);
+    assert.equal(session.getViewState().marks, initial.marks);
+    assert.equal(session.marksRevision, revision);
+    session.updateMark(first.id, { text: 'new' });
+    assert.equal(initial.marks[0].text, 'old');
+    assert.equal(session.getViewState().marks[0].text, 'new');
+    assert.ok(session.marksRevision > revision);
+    const next = session.getViewState(), second = session.addMark({ slot: 'A', text: 'peer' });
+    assert.equal(session.getViewState().marks[0], next.marks[0]);
+    session.deleteMark(second.id);
+    assert.deepEqual(session.getState().marks, next.marks);
+    assert.equal(session.getViewState().marks[0], next.marks[0]);
+    const original = session.exportWorkspace('http://localhost/');
+    session.deleteMark(first.id);
+    await session.restoreWorkspace(original, async () => media('annotated').source);
+    assert.equal(session.getViewState().marks[0].text, 'new');
+    assert.ok(Object.isFrozen(session.getViewState().marks[0]));
+  } finally { await session.dispose(); }
+});
+
+test('offset arrows align real VFR neighbours with the stationary playhead and keep the peer frame', async () => {
+  const draws: string[] = [], session = new ReviewSession((slot, frame) => draws.push(slot + '/' + frame.ptsUs));
+  const a = media('peer'), b = media('vfr', [0, 33_367, 50_050, 130_777, 165_321]);
+  try {
+    await session.load('A', async () => a.source);
+    await session.load('B', async () => b.source);
+    await session.seek(55_000);
+    draws.length = 0;
+    const peerCloses = a.closed;
+    assert.equal(await session.stepTrackOffset('B', 1), -75_777);
+    assert.equal(await session.stepTrackOffset('B', 1), -110_321);
+    assert.equal(await session.stepTrackOffset('B', 1), -110_321, 'last frame is a no-op');
+    assert.equal(await session.stepTrackOffset('B', -1), -75_777);
+    assert.equal(await session.stepTrackOffset('B', -1, 20_000), 55_000, 'typed time resolves to frame at 33367 before stepping');
+    assert.equal(await session.stepTrackOffset('B', -1), 55_000, 'first frame is a no-op');
+    assert.equal(session.getState().positionUs, 55_000);
+    assert.equal(a.closed, peerCloses);
+    assert.deepEqual(draws, ['B/130777', 'B/165321', 'B/130777', 'B/0']);
+    assert.deepEqual(session.getState().tracks.map(track => [track.offsetUs, track.frame?.ptsUs]), [[0, 40_000], [55_000, 0]]);
+    assert.equal(session.getState().resources.totalBytes, 0);
+  } finally { await session.dispose(); }
+});
+
+test('cancelling a pending offset step discards a late frame and does not change alignment', async () => {
+  const s = new ReviewSession(() => {}), b = media('late');
+  const pending = deferred<void>(), started = deferred<void>(), edit = new AbortController();
+  const after = b.source.framesAfter.bind(b.source);
+  b.source.framesAfter = async (...args) => { started.resolve(); await pending.promise; return after(...args); };
+  try {
+    await s.load('A', async () => b.source);
+    const closed = b.closed;
+    const step = s.stepTrackOffset('A', 1, 0, edit.signal);
+    await started.promise;
+    edit.abort();
+    await assert.rejects(step, { name: 'AbortError' });
+    pending.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(b.closed, closed + 1);
+    assert.equal(s.getState().tracks[0].offsetUs, 0);
+    assert.equal(s.getState().positionUs, 0);
+    assert.equal(s.getState().error, null);
+  } finally { pending.resolve(); await s.dispose(); }
+});
+
+test('independent sessions isolate decoder, output policy and review evidence while one changes color', async () => {
+  const a = new ReviewSession(() => {}), b = new ReviewSession(() => {});
+  const prior = b.getState();
+  try {
+    const target = structuredClone(prior.colorOutput);
+    target.preview.sourcePeakNits = 4000;
+    target.target = 'hdr';
+    const applying = a.setColorMode('reference', { decoder: 'software', depth: 8 }, target);
+    target.preview.sourcePeakNits = 2000;
+    await applying;
+    assert.equal(a.getState().colorOutput.preview.sourcePeakNits, 4000);
+    assert.equal(b.getState().colorMode, prior.colorMode);
+    assert.deepEqual(b.getState().colorOutput, prior.colorOutput);
+    assert.deepEqual(b.getState().referenceDecode, prior.referenceDecode);
+    assert.equal(b.exportReview().color, prior.color);
+    await b.setColorMode('browser');
+    assert.equal(a.getState().colorMode, 'reference');
+    assert.equal(a.exportReview().color, 'reference-hdr-requested');
+  } finally { await a.dispose(); await b.dispose(); }
 });

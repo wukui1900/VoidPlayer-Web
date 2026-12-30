@@ -1,6 +1,8 @@
+import { remoteInputError } from '../policy/input-profile.ts';
+import { localOnly } from '../../services/build-profile.ts';
+import { fillFrameTimes } from '../indexing/ffmpeg-timing.ts';
 import { decodeThreadsForCodec, wasmThreadMode } from '../policy/wasm-threads.ts';
 import { sharePixelFrame } from './pixel-frame.ts';
-import { attachCachedTrackMetadata } from '../indexing/cached-track-metadata-client.ts';
 import { abortableWait } from '../../../shared/media/io/media-abort.ts';
 import type { AnalysisAxis, AnalysisQuery } from '../../../shared/analysis/metadata/types.ts';
 import type { FfmpegAnalysisSummary } from '../../../shared/analysis/metadata/ffmpeg-adapter.ts';
@@ -11,8 +13,6 @@ import type { WasmFrameOutput } from './wasm-frame.ts';
 import { validateDescription } from '../../../shared/media/frame-description.ts';
 import { loadAborted, onLoadAbort } from '../../../shared/media/io/media-abort.ts';
 import { createRangeBridge } from '../io/range-bridge.ts';
-import { attachCachedContainerAudio } from '../audio/cached-audio-client.ts';
-import type { AudioPeek } from '../../../shared/media/audio-types.ts';
 import { randomUUID } from '../../../shared/utils/uuid.ts';
 import { MediaOpenError } from '../../../shared/media/io/media-errors.ts';
 import type { OpenStage } from '../../../shared/media/io/media-errors.ts';
@@ -24,8 +24,7 @@ import { contextLog } from '../../logging/log.ts';
 import { indexRecoveryWarning } from '../../../shared/media/indexing/index-integrity.ts';
 import { updateMediaInfo } from '../state.ts';
 import { ffmpegColorInfo } from '../metadata.ts';
-import { hdrTransfer } from '../../../shared/color/hdr-policy.ts';
-const isHdrTransfer = (transfer: string | null | undefined) => hdrTransfer(transfer) !== null;
+import { isHdrTransfer } from '../../../shared/color/hdr-policy.ts';
 import { resolveYuvColor } from '../../../shared/color/yuv-color.ts';
 import { createVerifiedFrameHandoff } from './verified-frame-handoff.ts';
 import { referenceVersion } from '../../../shared/media/io/media-reference.ts';
@@ -64,6 +63,7 @@ function ffmpegIndexMediaUrl(url: string): string | undefined {
 
 /** Raw container adapter; higher layers select it through the shared router. */
 export function openFFmpegContainerFromUrl(url: string, meta: MediaMeta, deps: FallbackDeps = {}): Promise<MediaSource> {
+  if (localOnly) return Promise.reject(remoteInputError());
   return openFallbackInput({ ...meta, url }, deps);
 }
 
@@ -101,8 +101,6 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
   const scoped = contextLog();
   const readMs = Math.round(performance.now() - openStart);
   let coreVariant: 'single-thread' | 'multi-thread' = 'single-thread';
-  let peekAudio: AudioPeek = async () => undefined;
-  let audioWindows = async () => [] as import('../../../shared/media/audio-types.ts').CachedWindow[];
   let init: InitResult | null = null;
   let rpc: WorkerRpc | null = null;
   let rangeBridge: ReturnType<typeof createRangeBridge> | undefined;
@@ -121,9 +119,6 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
     } catch (error) { worker.terminate(); throw error; }
     rpc = new WorkerRpc(worker, () => bridge?.close(), deps.onProgress);
     const activeRpc = rpc;
-    audioWindows = () => bridge ? Promise.resolve(bridge.cachedWindows()) : activeRpc.requestCachedWindows(init?.ctx);
-    peekAudio = (offset, length) => bridge ? Promise.resolve(bridge.peek(offset, length))
-      : activeRpc.requestCachedBytes(offset, length, init?.ctx);
     const detachAbort = onLoadAbort(deps.signal, () => activeRpc.terminate(deps.signal!.reason));
     try {
       const payload: FfmpegCommands['init']['request'] = { glueURL, name: file.name, threads, mediaSize: file.size, externalIndexSession: !!indexUrl,
@@ -161,7 +156,7 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
     } catch (error) {
       lastError = error;
       loadAborted(deps.signal);
-      if (error instanceof MediaOpenError && ['input', 'resource'].includes(error.stage)) { rpc.terminate(); throw error; }
+      if (!(error instanceof MediaOpenError) || error.stage !== 'decode') { rpc.terminate(); throw error; }
       scoped.warn('media', 'WASM core 初始化失败，尝试下一个候选', { glueURL, error: error instanceof Error ? error.message : String(error) });
       init = null;
     } finally { detachAbort(); }
@@ -180,12 +175,9 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
     ticks = [firstTick];
     durationsTicks = [init.firstFrame.duration];
   }
-  let relUs = ticks.map(t => ticksToUs(t) - ticksToUs(firstTick));
-  const frameDurationsUs = (times: number[], durations: number[]) => durations.map((d, i) => {
-    const declared = ticksToUs(d);
-    return declared > 0 ? declared : (i + 1 < times.length ? ticksToUs(times[i + 1] - times[i]) : (i > 0 ? ticksToUs(times[i] - times[i - 1]) : 0));
-  });
-  let durationsUs = frameDurationsUs(ticks, durationsTicks);
+  const relUs: number[] = [], durationsUs: number[] = [];
+  const extendTimes = () => fillFrameTimes(ticks, durationsTicks, relUs, durationsUs, firstTick, ticksToUs);
+  extendTimes();
   const firstFrameDurationUs = Math.max(0, durationsUs[0] || 0);
   const initialDurationUs = Math.max(1, firstFrameDurationUs || 40_000);
   const initialStableCoverageUs = init.firstFrame ? Math.max(1, firstFrameDurationUs) : Math.max(1, relUs[relUs.length - 1] + durationsUs[durationsUs.length - 1]);
@@ -216,7 +208,6 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
   const wakeIndex = () => { for (const resolve of indexWaiters) resolve(); indexWaiters.clear(); };
   const waitForIndexUpdate = () => new Promise<void>(resolve => indexWaiters.add(resolve));
   let source: MediaSource;
-  let stopAudio = () => {};
   let analysisSummary = init.analysis;
   const activeRpc = rpc;
   let containerSession: FfmpegContainerSession | undefined;
@@ -235,7 +226,8 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
       });
     }
     const lastTick = ticks[ticks.length - 1];
-    if (result.ticks.length !== result.durations.length || result.ticks.some(tick => !Number.isSafeInteger(tick))
+    if (result.ticks.length !== result.durations.length || result.durations.some(duration => !Number.isSafeInteger(duration))
+      || result.ticks.some((tick, i) => !Number.isSafeInteger(tick) || (i > 0 && tick < result.ticks[i - 1]))
       || (result.ticks.length && lastTick !== undefined && result.ticks[0] < lastTick)
       || !Number.isFinite(result.stableCoverageUs) || result.stableCoverageUs < 0) {
       activeRpc.terminate(new MediaOpenError('resource', '服务端 FFmpeg 索引 batch 破坏了呈现时间顺序。'));
@@ -244,8 +236,7 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
     if (result.ticks.length) {
       ticks.push(...result.ticks);
       durationsTicks.push(...result.durations);
-      relUs = ticks.map(t => ticksToUs(t) - ticksToUs(firstTick));
-      durationsUs = frameDurationsUs(ticks, durationsTicks);
+      extendTimes();
     }
     const stableCoverageUs = Math.max(info.stableCoverageUs ?? 1, Math.floor(result.stableCoverageUs));
     updateMediaInfo(source, {
@@ -267,8 +258,9 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
     }
     ticks = result.ticks;
     durationsTicks = result.durations;
-    relUs = ticks.map(t => ticksToUs(t) - ticksToUs(firstTick));
-    durationsUs = frameDurationsUs(ticks, durationsTicks);
+    relUs.length = 0;
+    durationsUs.length = 0;
+    extendTimes();
     const durationUs = Math.max(1, relUs[relUs.length - 1] + durationsUs[durationsUs.length - 1]);
     contextLog().info('media', 'FFmpeg 索引完成', {
       name: file.name, indexSource: result.indexSource, frames: ticks.length,
@@ -521,7 +513,6 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
       if (disposed) return;
       verifiedFrame.clear();
       disposed = true;
-      stopMetadata(); stopAudio(); source.onCachedAudio = undefined;
       wakeIndex();
       firstFrame = undefined;
       spare = null;
@@ -532,16 +523,12 @@ async function openFFmpegMediaInner(file: FallbackInput, deps: FallbackDeps, ope
       activeRpc.terminate(undefined, false);
     },
   };
-  const stopMetadata = attachCachedTrackMetadata(source, peekAudio);
-  stopAudio = attachCachedContainerAudio(source, peekAudio, enabled => {
-    rangeBridge?.setAudioObservation(enabled);
-    if (!('url' in file)) activeRpc.setCachedAudioObservation(init!.ctx, enabled);
-  }, audioWindows);
+  // The pinned FFmpeg demuxers (AVI, MPEG-PS, MPEG video) have no cached-header or audio parser.
   activeRpc.setIndexHandlers({ batch: applyIndexBatch, complete: applyIndexComplete, error: applyIndexError });
   activeRpc.setIndexProgressHandler(progress => {
     if (!disposed) updateMediaInfo(source, { indexProgress: progress }, 'index');
   });
-  if (init.indexPending && init.indexIdentity) {
+  if (!localOnly && init.indexPending && init.indexIdentity) {
     const sink: FfmpegIndexRecordSink = {
       manifest: (manifest, trace) => activeRpc.sendIndexManifest(init!.ctx, manifest, trace),
       batch: (batch, trace) => activeRpc.sendIndexBatch(init!.ctx, batch, trace),

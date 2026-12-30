@@ -1,3 +1,4 @@
+import { browserArtifact } from './testing/browser-fixture.mjs';
 import { verifyOfflinePlayer } from './testing/browser/ui/offline-player.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
@@ -7,6 +8,10 @@ import { createServer } from 'vite';
 import { chromium, webkit } from './testing/browser-engines.mjs';
 import { loadConfig } from '../server/config.ts';
 import { startService } from '../server/runtime.ts';
+
+const engines = new Map([['webkit', webkit], ['chromium', chromium]]);
+const selected = process.argv.slice(2);
+if (selected.some(name => !engines.has(name))) throw new Error('Usage: check-startup-browser.mjs [webkit] [chromium]');
 
 const temp = await mkdtemp(join(tmpdir(), 'vp-startup-'));
 let service, web, browser;
@@ -22,13 +27,16 @@ try {
   await web.listen();
   const base = `http://127.0.0.1:${web.httpServer.address().port}`;
   const builtBase = `http://127.0.0.1:${service.server.address().port}`;
-  for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
+  for (const [name, engine] of engines) {
+    if (selected.length && !selected.includes(name)) continue;
     browser = await engine.launch({ headless: true });
     for (const theme of ['dark', 'light']) {
       const page = await browser.newPage({locale:'zh-CN',  colorScheme: theme });
       const errors = []; page.on('pageerror', error => errors.push(error.message));
-      const qualityRequests = [], parserRequests = [];
+      const qualityRequests = [], parserRequests = [], panelRequests = [];
       page.on('request', request => {
+        const panel = new URL(request.url()).pathname.match(/\/src\/ui\/(settings|drawing-editor|logging\/panel)\.ts$/);
+        if (panel) panelRequests.push(panel[1]);
         if (/\/src\/ui\/quality-(?:roi|evidence)\.ts/.test(request.url())) qualityRequests.push(request.url());
         if (/\/node_modules\/mediabunny\/|\/mediabunny\.js(?:\?|$)|\/src\/analysis\/metadata\/native-adapter\.ts/.test(request.url())) parserRequests.push(request.url());
       });
@@ -40,7 +48,7 @@ try {
         await route.continue();
       });
       await page.addInitScript(() => {
-        // Hold GPU admission after shell insertion; media APIs must stay closed.
+        // A suspended adapter must not block the shell or admit a media source.
         window.releaseStartupGpu = null;
         const gate = new Promise(resolve => { window.releaseStartupGpu = resolve; });
         Object.defineProperty(navigator, 'gpu', { configurable: true, value: { requestAdapter: async () => { await gate; return null; } } });
@@ -57,11 +65,6 @@ try {
       await page.goto(base);
       await page.waitForFunction(() => !!document.querySelector('#settings-open'));
       assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).backgroundColor), theme === 'dark' ? 'rgb(33, 33, 33)' : 'rgb(245, 245, 247)');
-      // 2.1 prepares WebGPU before exposing load/restore APIs. A slow module
-      // graph may show the guard card; hidden DOM is not an interactive frame.
-      assert.equal(await page.evaluate(()=>!!window.voidPlayer),false,'pending GPU admission does not expose media APIs');
-      assert.equal(await page.locator('#app').evaluate(el=>!el.getClientRects().length||el.inert),true);
-      await page.evaluate(() => window.releaseStartupGpu());
       await page.waitForFunction(() => {
         const app=document.querySelector('#app');
         return !!window.voidPlayer&&!app.hidden&&!app.inert&&!app.hasAttribute('data-initializing');
@@ -77,18 +80,69 @@ try {
       assert.ok((await page.evaluate(() => window.startupFrames)).every(frame => frame.ready && frame.single && !frame.inert));
       assert.deepEqual(errors, []);
       assert.equal(await page.evaluate(() => navigator.serviceWorker.getRegistration().then(Boolean)), false, 'development uses live modules');
+      assert.equal(await page.locator('#settings-open').isEnabled(), true);
+      assert.deepEqual(await page.evaluate(() => window.voidPlayer.getState().tracks), []);
+      await page.evaluate(() => window.releaseStartupGpu());
       releaseHealth();
       await page.locator('#identity-welcome').waitFor();
       assert.equal(qualityRequests.length, 0, 'unused measurement and evidence dialogs do not load at startup');
+      assert.deepEqual(panelRequests, [], 'inactive panels stay outside the initial graph');
       assert.equal(parserRequests.length, 0, `media parsing is loaded only when a media source is opened: ${parserRequests.join(', ')}`);
       assert.equal(healthRequests, 1, 'welcome reuses the initial identity confirmation');
       await page.locator('#identity-welcome').evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)); });
-      await page.screenshot({ path: `/tmp/voidplayer-startup-${name}-${theme}.png` });
+      await page.screenshot({ path: browserArtifact(`voidplayer-startup-${name}-${theme}.png`) });
       if (theme === 'dark') {
         await page.locator('#identity-welcome [data-guest]').click();
         await page.locator('#identity-welcome').waitFor({state:'detached'});
+        let releaseSettings;
+        const settingsGate = new Promise(resolve => { releaseSettings = resolve; });
+        await page.route('**/src/ui/settings.ts*', async route => {
+          const response = await route.fetch();
+          await settingsGate;
+          const body = (await response.text()) + '\nrequestAnimationFrame(() => { window.settingsEvaluated = true; });';
+          await route.fulfill({ response, body });
+        });
+        const settingsRequest = page.waitForRequest('**/src/ui/settings.ts*');
+        await page.locator('#settings-open').click();
+        await settingsRequest;
+        assert.equal(await page.locator('#settings-open').getAttribute('aria-busy'), 'true');
+        await page.keyboard.press('Escape');
+        releaseSettings();
+        await page.waitForFunction(() => window.settingsEvaluated);
+        assert.equal(await page.locator('#settings').isVisible(), false, 'a cancelled open cannot steal focus after a late import');
+        assert.equal(await page.locator('#settings-open').getAttribute('aria-busy'), null);
         await page.locator('#settings-open').click();
         await page.locator('#settings-tab-experimental').click();
+        assert.deepEqual(panelRequests, ['settings']);
+        await page.locator('#settings-tab-logs').click();
+        await page.locator('#log-session').waitFor();
+        await page.locator('#settings-tab-experimental').click();
+        assert.deepEqual(panelRequests, ['settings', 'logging/panel']);
+        // Startup already reported adapter failure. With the API unavailable, an
+        // empty session can still save preferences for the next launch.
+        await page.evaluate(() => { Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }); });
+        await page.locator('#settings-tab-performance').click();
+        await page.locator('[data-color-mode=reference]').click();
+        await page.waitForFunction(() => !window.voidPlayer.getState().busy);
+        const preference = await page.evaluate(() => ({
+          mode: window.voidPlayer.getState().colorMode, saved: localStorage.getItem('voidplayer.color-mode'),
+          tracks: window.voidPlayer.getState().tracks.length,
+        }));
+        assert.deepEqual(preference, { mode: 'reference', saved: 'reference', tracks: 0 });
+        const lifecycle = await page.evaluate(() => {
+          const api = window.voidPlayer;
+          const close = IDBDatabase.prototype.close, closed = [];
+          IDBDatabase.prototype.close = function () { closed.push(this.name); return close.call(this); };
+          window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+          const retained = api === window.voidPlayer && !closed.includes('voidplayer-diagnostics');
+          window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+          IDBDatabase.prototype.close = close;
+          const space = new KeyboardEvent('keydown', { code: 'Space', key: ' ', cancelable: true, bubbles: true });
+          document.dispatchEvent(space);
+          return { retained, disposed: !window.voidPlayer, prevented: space.defaultPrevented, closedLog: closed.includes('voidplayer-diagnostics') };
+        });
+        assert.deepEqual(lifecycle, { retained: true, disposed: true, prevented: false, closedLog: true });
+        assert.deepEqual(errors, []);
       }
       await page.close();
     }
@@ -133,7 +187,7 @@ try {
         assert.equal(await built.locator('#startup-title').textContent(), '启动未完成');
         assert.equal(await built.locator('#startup-description').textContent(), '页面未能加载');
         assert.equal(await built.locator('#startup-reload').count(), 0, 'the failure card offers no retry button');
-        await built.screenshot({path:`/tmp/voidplayer-startup-failure-${name}-${theme}-${width}.png`});
+        await built.screenshot({path:browserArtifact(`voidplayer-startup-failure-${name}-${theme}-${width}.png`)});
       }
     }
     await built.unroute('**/assets/player-*.js');
@@ -174,7 +228,7 @@ try {
     await slow.clock.fastForward(20000);
     assert.equal(await slow.locator('#startup-fallback').isVisible(), false);
     await slow.close();
-    await verifyOfflinePlayer(browser, name, config.staticDir);
+    await verifyOfflinePlayer(browser, engine, config.staticDir);
     await browser.close(); browser = undefined;
     console.log(`PASS ${name}: early theme, GPU admission, complete first interactive UI frame, development/built entry/static/dynamic module failures, optimized dependency 504, fallback without retry, timeout/late recovery and disarmed guard`);
   }

@@ -1,3 +1,4 @@
+import { browserArtifact } from './testing/browser-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -35,6 +36,7 @@ try {
   if (process.env.VOIDPLAYER_HTTP_PLAYBACK === '1') await writeFile(path.join(temp, 'media/http-smoke.mp4'), Buffer.from(await readFile(new URL('../test/http-smoke.mp4.base64', import.meta.url), 'utf8'), 'base64'));
   const config = await loadConfig(['--folder', path.join(temp, 'media'), '--data-dir', temp], 'production'); config.port = 0; config.logsDir = null;
   if (secure) config.tls = { hosts: ['voidplayer.test'] };
+  if (insecure) config.allowedHosts = ['voidplayer.test'];
   lifecycle = identityBrowserService(config, startService);
   service = await lifecycle.start();
   if (secure) untrust = await trustTestCertificate(service.tls.caFile);
@@ -65,6 +67,7 @@ try {
   if (insecure) page.on('request', request => { if (/\/assets\/main-[^/]+\.js/.test(request.url())) guidePlayerRequests.push(request.url()); });
   const initial = await page.goto(base);
   if (insecure) {
+    assert.ok(initial.ok(), 'HTTP guide host must be admitted by the fixture service, got ' + initial.status());
     await page.locator('#connection-unavailable').waitFor({ state: 'visible' });
     assert.equal(await page.evaluate(() => isSecureContext), false);
     assert.equal(await page.evaluate(() => typeof window.voidPlayer), 'undefined');
@@ -81,12 +84,12 @@ try {
   assert.equal(await welcome.locator('button[type=submit]').evaluate(el => el === document.activeElement), true);
   assert.equal(await welcome.locator('select, datalist, [role=tablist]').count(), 0);
   await page.waitForFunction(() => document.querySelector('.welcome-toggle').hidden);
-  await welcome.screenshot({ path: '/tmp/voidplayer-welcome-guest.png' });
+  await welcome.screenshot({ path: browserArtifact('voidplayer-welcome-guest.png') });
   await page.locator('#identity-welcome input').fill('初始用户');
   assert.equal(await welcome.locator('.welcome-kind').innerText(), '新用户');
   assert.notEqual(await welcome.locator('button[type=submit]').evaluate(el => getComputedStyle(el).backgroundColor), guestFill);
   assert.equal(await welcome.locator('button[type=submit]').innerText(), '以「初始用户」的身份继续');
-  await welcome.screenshot({ path: '/tmp/voidplayer-welcome-new.png' });
+  await welcome.screenshot({ path: browserArtifact('voidplayer-welcome-new.png') });
   await page.locator('#identity-welcome button[type=submit]').click();
   await settings(page);
   console.log('Identity browser: page and settings loaded');
@@ -141,7 +144,7 @@ try {
     await other.setViewportSize({ width: 390, height: 700 });
     await other.waitForFunction(scheme => document.documentElement.dataset.theme === scheme, colorScheme);
     await otherWelcome.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))); });
-    await other.screenshot({ path: `/tmp/voidplayer-welcome-dropdown-${colorScheme}.png` });
+    await other.screenshot({ path: browserArtifact(`voidplayer-welcome-dropdown-${colorScheme}.png`) });
     assert.ok(await otherWelcome.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     const bounds = await otherWelcome.locator('.welcome-dropdown').boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y + bounds.height <= 700);
@@ -149,7 +152,7 @@ try {
   await nameInput.press('Escape');
   await nameInput.fill('小明');
   await otherWelcome.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))); });
-  await otherWelcome.screenshot({ path: '/tmp/voidplayer-welcome-existing.png' });
+  await otherWelcome.screenshot({ path: browserArtifact('voidplayer-welcome-existing.png') });
   await nameInput.fill('很长的用户名'.repeat(20));
   assert.ok(await otherWelcome.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await nameInput.fill('');
@@ -169,7 +172,7 @@ try {
   await other.waitForFunction(() => !document.querySelector('#identity-users').disabled);
   await other.locator('#identity-users').focus(); await other.keyboard.press('ArrowDown');
   assert.equal(await other.locator('#identity-users-menu [aria-checked=true]').evaluate(e => e === document.activeElement), true);
-  await other.locator('#settings').screenshot({ path: '/tmp/voidplayer-settings-user-menu.png' });
+  await other.locator('#settings').screenshot({ path: browserArtifact('voidplayer-settings-user-menu.png') });
   await other.keyboard.press('Escape');
   assert.equal(await other.locator('#settings').evaluate(e => e.open), true);
   assert.equal(await other.locator('#identity-users').evaluate(e => e === document.activeElement), true);
@@ -198,11 +201,11 @@ try {
   assert.equal(await page.locator('#identity-current').innerText(), '新名字');
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
-    await page.screenshot({ path: `/tmp/voidplayer-identity-${colorScheme}.png` });
+    await page.screenshot({ path: browserArtifact(`voidplayer-identity-${colorScheme}.png`) });
   }
   await page.setViewportSize({ width: 390, height: 700 });
   const overflow = await page.locator('#settings-pane-identity').evaluate(e => e.scrollWidth - e.clientWidth); assert.ok(overflow <= 1);
-  await page.screenshot({ path: '/tmp/voidplayer-identity-mobile.png' });
+  await page.screenshot({ path: browserArtifact('voidplayer-identity-mobile.png') });
   await settled(page, other, tab);
   console.log('Identity browser: users, cross-tab synchronization and layout passed; restarting service');
   phase = 'service-restart';

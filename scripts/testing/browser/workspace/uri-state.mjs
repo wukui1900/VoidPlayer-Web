@@ -1,3 +1,4 @@
+import { waitForAsyncCondition } from '../../browser-contracts.mjs';
 import { encodeUriState } from '../../../../server/uri-state.ts';
 import { emptyUriState } from '../../../../shared/review/uri-state.ts';
 import assert from 'node:assert/strict';
@@ -23,6 +24,20 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   page.on('pageerror', error => errors.push(error.message));
   context.on('request', request => requests.push(request.url()));
   await context.request.post(base + 'api/identity', { headers: { origin, 'x-voidplayer-action': 'identity' }, data: { name: 'URI 回归' } });
+  // Changing interception after a pthread parks in the decoder can block Playwright's
+  // worker sessions. Install both routes before navigation and arm only the intended write.
+  let release, shareRequests = 0, dropReceipt;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/uri/encode', async route => { shareRequests++; await gate; await route.continue(); });
+  await page.route('**/api/annotations/media/*', async route => {
+    const request = route.request();
+    if (request.method() !== 'POST' || request.url() !== dropReceipt?.endpoint) return route.continue();
+    const { committed } = dropReceipt;
+    dropReceipt = undefined;
+    const response = await route.fetch();
+    await route.abort('failed');
+    committed({ operation: request.postDataJSON(), status: response.status() });
+  });
   await ready();
   await page.waitForTimeout(650);
   assert.equal(new URL(page.url()).search, '', 'an unopened homepage keeps a clean address');
@@ -36,7 +51,7 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   await call(page, 'seek_review', { ptsUs: 1000000 });
   const mark = await call(page, 'add_review_mark', { slot: 'A', text: '独立片源标注', drawings: [{ tool: 'rect', points: [{ x: .2, y: .2 }, { x: .5, y: .5 }] }] });
   const target = await annotationTarget({ source: { id: a.id, url: `${origin}/api/media/${a.id}/content?v=${a.version}` } }, base);
-  await page.waitForFunction(async ({ target, id }) => {
+  await waitForAsyncCondition(page, async ({ target, id }) => {
     const response = await fetch(`/api/annotations/media/${target}/${id}`); return response.ok;
   }, { target, id: mark.id });
   await call(page, 'set_review_track_offset', { slot: 'B', offsetUs: 40000 });
@@ -46,9 +61,6 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   const state = await call(page, 'get_uri_state');
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
     value: { async writeText(url) { window.copiedStateUrl = url; } } }));
-  let release, shareRequests = 0;
-  const gate = new Promise(resolve => { release = resolve; });
-  await page.route('**/api/uri/encode', async route => { shareRequests++; await gate; await route.continue(); });
   await page.locator('#workspace-share').click();
   await page.waitForFunction(() => document.querySelector('#workspace-share').getAttribute('aria-busy') === 'true');
   const sharing = await page.locator('#workspace-share').evaluate(button => ({ disabled: button.disabled, opacity: getComputedStyle(button).opacity }));
@@ -58,7 +70,6 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   await page.waitForFunction(() => window.copiedStateUrl && !document.querySelector('#workspace-share').hasAttribute('aria-busy'));
   assert.equal(page.url(), base, 'sharing leaves the live page address unchanged');
   assert.equal(shareRequests, 1, 'repeated clicks reuse one encode and copy');
-  await page.unroute('**/api/uri/encode');
   const shared = { url: await page.evaluate(() => window.copiedStateUrl) };
   assert.match(new URL(shared.url).searchParams.get('s'), /^2\.[bnd]\./);
   const decoded = await context.request.get(origin + '/api/uri/decode?s=' + new URL(shared.url).searchParams.get('s')).then(r => r.json());
@@ -67,10 +78,10 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   const recipient = await context.newPage();
   await recipient.bringToFront();
   await recipient.setViewportSize({ width: 1024, height: 760 });
-  await recipient.goto(origin + '/?s=' + encodeUriState({ ...decoded.state, positionUs: 2000000, viewport: { ...decoded.state.viewport, channel: 'y' } }));
+  await recipient.goto(origin + '/?s=' + await encodeUriState({ ...decoded.state, positionUs: 2000000, viewport: { ...decoded.state.viewport, channel: 'y' } }));
   await recipient.waitForFunction(() => window.voidPlayer?.getState().tracks.length === 2 && !window.voidPlayer.getState().busy);
   await recipient.waitForFunction(() => window.voidPlayer.getViewport().mode === 'split' && window.voidPlayer.getState().positionUs === 2000000);
-  const recipientUrl = origin + '/?s=' + encodeUriState({ ...decoded.state, positionUs: 2000000, viewport: { ...decoded.state.viewport, channel: 'y' } });
+  const recipientUrl = origin + '/?s=' + await encodeUriState({ ...decoded.state, positionUs: 2000000, viewport: { ...decoded.state.viewport, channel: 'y' } });
   assert.equal(recipient.url(), recipientUrl, 'the shared binary payload stays compact after restoration');
   assert.equal(await recipient.evaluate(() => window.voidPlayer.getViewport().channel), 'y');
   const pan = { x: state.viewport.offsetX / state.panBasis.width, y: state.viewport.offsetY / state.panBasis.height };
@@ -107,7 +118,7 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   assert.equal(recipient.url(), origin + '/', 'applying a snapshot never repopulates the clean address');
   const independent = await context.newPage();
   await independent.bringToFront();
-  await independent.goto(`${origin}/?s=${encodeUriState({ ...emptyUriState(), tracks: [{ slot: 'H', id: a.id, version: a.version, offsetUs: 0, visible: true }], positionUs: 1000000 })}`);
+  await independent.goto(`${origin}/?s=${await encodeUriState({ ...emptyUriState(), tracks: [{ slot: 'H', id: a.id, version: a.version, offsetUs: 0, visible: true }], positionUs: 1000000 })}`);
   await independent.waitForFunction(id => window.voidPlayer?.getState().tracks[0]?.slot === 'H' && window.voidPlayer.getState().marks.some(mark => mark.id === id), mark.id);
   await independent.locator('#toggle-sources').click();
   await independent.waitForFunction(() => !location.search);
@@ -119,13 +130,11 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   const beforeRetry = await context.request.get(`${origin}/api/annotations/media/${target}/${mark.id}`).then(r => r.json());
   let committed; const committedOnce = new Promise(resolve => { committed = resolve; });
   const endpoint = `${origin}/api/annotations/media/${target}`;
-  await page.route(endpoint, async route => {
-    if (route.request().method() !== 'POST') return route.continue();
-    const operation = route.request().postDataJSON(); await route.fetch(); await route.abort('failed'); committed(operation);
-  });
+  dropReceipt = { endpoint, committed };
   await call(page, 'update_review_mark', { id: mark.id, text: '丢失回执后仍只提交一次' });
-  const operation = await committedOnce;
-  await page.unroute(endpoint); await page.goto(shared.url);
+  const { operation, status } = await committedOnce;
+  assert.equal(status, 200, 'only the acknowledgement is lost');
+  await page.goto(shared.url);
   await page.waitForFunction(id => window.voidPlayer?.getState().marks.find(mark => mark.id === id)?.text === '丢失回执后仍只提交一次', mark.id);
   await page.waitForFunction(() => document.querySelector('#annotation-status').textContent === '已同步');
   const afterRetry = await context.request.get(`${origin}/api/annotations/media/${target}/${mark.id}`).then(r => r.json());
@@ -153,8 +162,34 @@ await withBrowserFixture({ caseName: 'uri-state', engine, pageOptions: { viewpor
   await localRow.evaluate(row => { window.localRow = row; });
   if (await density.getAttribute('data-compact') === 'true') await density.click();
   assert.ok(await localRow.evaluate(row => row.getBoundingClientRect().height >= 48));
+  const countRow = entry => page.locator(`#source-list [data-annotation-source="${entry.id}.${entry.version}"]`).first();
+  const expectCount = async (entry, count) => {
+    const row = countRow(entry);
+    await row.scrollIntoViewIfNeeded();
+    await page.waitForFunction(({ key, count }) => {
+      const item = document.querySelector(`#source-list [data-annotation-source="${key}"]`);
+      return item?.dataset.count === String(count) && item.textContent.trim() === String(count);
+    }, { key: entry.id + '.' + entry.version, count });
+    assert.ok(await row.isVisible());
+    assert.equal(await row.getAttribute('data-tooltip'), count + ' 条标注');
+  };
+  assert.equal(await localRow.locator('.source-annotation-count').count(), 0);
+  await expectCount(a, 1);
+  await expectCount(b, 0);
+  await countRow(b).hover();
+  const tooltipCount = count => page.waitForFunction(value => {
+    const tip = document.querySelector('#control-tooltip');
+    return !tip.hidden && tip.textContent === value + ' 条标注';
+  }, count);
+  await tooltipCount(0);
+  assert.ok(requests.some(url => new URL(url).pathname === '/api/annotations/counts'
+    && new URL(url).searchParams.getAll('source').length > 1), 'visible source versions share one request');
+  await call(page, 'add_review_mark', { slot: 'B', text: '详细列表数量刷新' });
+  await expectCount(b, 1);
+  await tooltipCount(1);
   await density.click();
   assert.equal(await localRow.evaluate(row => row.getBoundingClientRect().height), 28);
+  assert.ok(await countRow(b).isHidden(), 'compact rows hide counts even while the video is loaded');
   assert.equal(await localRow.evaluate(row => row === window.localRow), true, 'density retains local rows and thumbnails');
   const splitter = page.locator('#local-sources-resize'), beforeHeight = (await page.locator('#local-sources').boundingBox()).height;
   const box = await splitter.boundingBox();

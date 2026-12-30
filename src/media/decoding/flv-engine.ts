@@ -1,7 +1,9 @@
+import { checkPacketInput } from '../policy/input-profile.ts';
+import { localOnly } from '../../services/build-profile.ts';
 import { hasLightPlaybackCadence, preparePacketThreads } from '../policy/packet-threads.ts';
 import type { DecodeThreads } from '../policy/wasm-threads.ts';
 import { FlvCachedAudio } from '../audio/flv-cached-audio.ts';
-import { PacketTimeline } from './packet-timeline.ts';
+import { PacketOutput, PacketTimeline } from './packet-timeline.ts';
 import { FlvIndexClient } from '../indexing/flv-index-client.ts';
 import type { MediaOpenProgress } from '../progress.ts';
 import { MediaOpenError } from '../../../shared/media/io/media-errors.ts';
@@ -17,7 +19,7 @@ export class FlvEngine {
   nativeDiagnostics: Record<string, unknown>[] = [];
   readonly reader: FlvReader;
   readonly cachedAudio: FlvCachedAudio;
-  private cache: FlvIndexClient;
+  private cache?: FlvIndexClient;
   private scanReader?: FlvReader;
   private serverProgress?: (data: { durationUs: number; scannedBytes: number; totalBytes: number; packets: number }) => void;
   index!: FlvIndex;
@@ -25,6 +27,7 @@ export class FlvEngine {
   decoder!: PacketDecoder;
   private timeline?: PacketTimeline;
   private decodeFailure?: MediaOpenError;
+  private readonly output = new PacketOutput();
   private primed: FlvFrame | null = null;
   // Startup is decoded against a finite one-packet prefix. A live decoder
   // cannot flush that prefix again while waiting for index growth: flushing
@@ -64,10 +67,11 @@ export class FlvEngine {
   private readonly libraryPlayback: boolean;
   private libraryIndexProgress?: MediaOpenProgress;
   constructor(input: FlvInput, prepared?: PreparedFlv) {
+    checkPacketInput(input);
     this.reader = new FlvReader(input, prepared?.version);
     this.libraryPlayback = 'url' in input && !!input.library;
     this.cachedAudio = new FlvCachedAudio(this.reader);
-    this.cache = new FlvIndexClient('url' in input ? input.url : undefined, this.reader.size, progress => {
+    if (!localOnly && 'url' in input) this.cache = new FlvIndexClient(input.url, this.reader.size, progress => {
       this.libraryIndexProgress?.('index');
       if(this.index)this.serverProgress?.({...progress,durationUs:flvMediaTiming(this.index).durationUs});
     });
@@ -80,7 +84,7 @@ export class FlvEngine {
       try {
         if (this.libraryPlayback) {
           this.libraryIndexProgress = onProgress;
-          const index = await this.cache.read();
+          const index = await this.cache?.read();
           if (!index) throw new MediaOpenError('input', '服务端 FLV 播放索引不可用。');
           this.checkpoint = { index, nextOffset: index.truncatedAt ?? this.reader.size, complete: true };
         } else this.checkpoint = await scanFlv(this.reader, () => onProgress?.('index'), undefined, true);
@@ -110,8 +114,8 @@ export class FlvEngine {
     };
     this.serverProgress = data => { onProgress?.('index'); publish?.(data); };
     try {
-      cached ??= await this.cache.read(this.index) ?? undefined;
-      if(!cached && this.cache.serverIndexRequired)throw new MediaOpenError('container','服务端 FLV 索引与源文件首包不一致，请清理旧索引后重试。');
+      cached ??= await this.cache?.read(this.index) ?? undefined;
+      if(!cached && this.cache?.serverIndexRequired)throw new MediaOpenError('container','服务端 FLV 索引与源文件首包不一致，请清理旧索引后重试。');
       if (!this.checkpoint!.complete) {
         let completed: FlvCheckpoint;
         if(cached)completed={index:cached,nextOffset:cached.truncatedAt??this.reader.size,complete:true};
@@ -122,7 +126,7 @@ export class FlvEngine {
         if (completed.index.packets[0].pts !== this.index.packets[0].pts) throw new MediaOpenError('container', 'FLV 索引的起始包发生变化。');
         commit(completed);
       }
-      if (!cached) void this.cache.save(this.index).catch(() => {});
+      if (!cached) void this.cache?.save(this.index).catch(() => {});
       return { lightweight: this.singleSliceLayout && hasLightPlaybackCadence(this.index), indexWarning: flvIndexWarning(this.index), indexIntegrity:flvIndexIntegrity(this.index), indexTruncatedAt:this.index.truncatedAt, indexSource: cached ? 'server' as const : 'client' as const, ...flvMediaTiming(this.index) };
     } catch (error) {
       this.indexingFailure = error; this.wake(); throw error;
@@ -142,7 +146,7 @@ export class FlvEngine {
           phase = 'first-frame';
           if (native) { this.decoder = native; this.timeline=new PacketTimeline(this.index,native,plan.read,true,()=>this.indexComplete); onProgress?.('first-frame'); this.primed = await this.extract(0); }
         } catch (error) {
-          if (error instanceof MediaOpenError && error.stage !== 'decode') throw error;
+          if (!(error instanceof MediaOpenError) || error.stage !== 'decode') throw error;
           this.nativeDiagnostics.push({ reason: 'native-failed', phase, error: error instanceof Error ? error.message : String(error) });
           this.decoder?.close(); this.decoder = undefined!;
         }
@@ -164,7 +168,7 @@ export class FlvEngine {
         indexWarning: flvIndexWarning(this.index),
         indexIntegrity: this.checkpoint!.complete ? flvIndexIntegrity(this.index) : undefined,
         indexTruncatedAt: this.index.truncatedAt,
-        indexSource: this.cache.serverIndexRequired ? 'server' as const : 'client' as const,
+        indexSource: this.cache?.serverIndexRequired ? 'server' as const : 'client' as const,
         indexState: this.checkpoint!.complete ? 'complete' as const : 'building' as const,
         ...flvMediaTiming(this.index) };
     } catch (error) { this.close(); throw error; }
@@ -174,6 +178,7 @@ export class FlvEngine {
     try { return await this.extractFrame(position, recycle); }
     catch (error) {
       const packet = this.index?.packets[(this.index.displayOrder ?? this.index.order)[position]];
+      if (!(error instanceof MediaOpenError)) throw error;
       const failure = packetDecodeError(error, `FLV ${this.index?.codec ?? ''} ${this.decoder?.kind ?? ''} 第 ${position + 1} 帧（包位置 ${packet?.offset ?? '未知'}）`);
       if (failure.stage === 'decode' || failure.stage === 'resource') this.decodeFailure = failure;
       throw failure;
@@ -181,11 +186,15 @@ export class FlvEngine {
   }
   async at(pts:number,recycle?:ArrayBuffer):Promise<FlvFrame>{
     this.reader.setPlaybackReadAhead(false);
-    if(this.primed&&this.primed.pts===pts){const f=this.primed;this.primed=null;return f;}
-    if(this.startup?.pts===pts)return cloneFrame(this.startup,recycle);
-    this.primed?.frame?.close();this.primed=null;return this.timeline!.at(pts,recycle);
+    if(this.primed&&this.primed.pts===pts){const f=this.primed;this.primed=null;return this.output.observe(f);}
+    if (this.startup?.pts === pts) return this.output.observe(cloneFrame(this.startup, recycle));
+    this.primed?.frame?.close();this.primed=null;return this.output.observe(await this.timeline!.at(pts,recycle));
   }
-  next(pts:number,recycle?:ArrayBuffer){this.reader.setPlaybackReadAhead(true);return this.timeline!.next(pts,recycle);}
+  async next(pts: number, recycle?: ArrayBuffer) {
+    this.reader.setPlaybackReadAhead(true);
+    const frame = await this.timeline!.next(pts, recycle);
+    return frame ? this.output.observe(frame) : null;
+  }
   /** Decode the first output with a temporary software decoder over this
    * engine's already-open FLV index and reader. No scan, cache client, or
    * timeline is created for the witness. */
@@ -205,7 +214,7 @@ export class FlvEngine {
     timeline.replaceIndex(this.index);
     timeline.setGrowth(this.growing ? this.waitForGrowth : undefined);
     this.primed?.frame?.close(); this.timeline?.close();
-    this.decoder = decoder; this.timeline = timeline; this.primed = primed;
+    this.decoder = decoder; this.timeline = timeline; this.primed = this.output.observe(primed);
     this.retainStartup();
   }
   /** Switch only the decoder after reference admission rejects native output.
@@ -220,11 +229,7 @@ export class FlvEngine {
       try{primed=await timeline.at(target);}catch(error){timeline.close();throw error;}
       this.adoptDecoder(decoder,timeline,primed);
     }
-    return {
-      codec: this.index.codec, decoder: this.decoder.kind, width: this.primed!.width, height: this.primed!.height,
-      hardwareAcceleration: this.decoder.hardwareAcceleration, ...this.decoder.metadata?.(),
-      decodedPixelFormat: this.primed!.frame?.format ?? this.primed!.description.format ?? null,
-    };
+    return this.decoderInfo();
   }
   /** Restore browser decoding over the same packet index after a color-mode switch. */
   async switchToNative(){
@@ -241,14 +246,15 @@ export class FlvEngine {
     }
     return this.decoderInfo();
   }
-  private decoderInfo(){return {codec:this.index.codec,decoder:this.decoder.kind,width:this.primed!.width,height:this.primed!.height,
-    hardwareAcceleration:this.decoder.hardwareAcceleration,...this.decoder.metadata?.(),
-    decodedPixelFormat:this.primed!.frame?.format??this.primed!.description.format??null};}
+  private decoderInfo() {
+    return { codec: this.index.codec, decoder: this.decoder.kind, hardwareAcceleration: this.decoder.hardwareAcceleration,
+      ...this.decoder.metadata?.(), ...this.output };
+  }
   private async extractFrame(position:number,recycle?:ArrayBuffer):Promise<FlvFrame>{
     if(!Number.isInteger(position)||position<0||position>=(this.index.displayOrder ?? this.index.order).length)throw new MediaOpenError('input','FLV 帧位置越界。');
     return this.at(this.index.packets[(this.index.displayOrder ?? this.index.order)[position]].pts,recycle);
   }
-  close() { this.indexingFailure = new Error('媒体已释放。'); this.growing = false; this.wake(); this.scanReader?.close(); this.cache.close(); this.releaseStartup(); this.primed?.frame?.close(); this.primed = null; this.timeline?.close(); this.timeline=undefined; this.decoder = undefined!; this.reader.close(); }
+  close() { this.indexingFailure = new Error('媒体已释放。'); this.growing = false; this.wake(); this.scanReader?.close(); this.cache?.close(); this.releaseStartup(); this.primed?.frame?.close(); this.primed = null; this.timeline?.close(); this.timeline=undefined; this.decoder = undefined!; this.reader.close(); }
 }
 
 /** Worker responses transfer their resource, so never return the retained

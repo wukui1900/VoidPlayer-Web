@@ -17,8 +17,8 @@ try {
     const result = await page.evaluate(async () => {
       const gpu=await import('/src/presentation/webgpu-presenter.ts');
       const {paintFrame,captureFrame,setPresentationGeometry,disposePresentation,redrawPresentationChannel}=await import('/src/presentation/presenter.ts');
-      const {setPresentationChannel}=await import('/src/presentation/presentation-channel.ts');
-      const {setColorMode}=await import('/src/media/policy/color-mode.ts');setColorMode('reference');
+      const { defaultPresentationSettings } = await import('/src/presentation/presentation-channel.ts');
+      const settings = { ...defaultPresentationSettings(), colorMode: 'reference' };
       const {rgbaDescription}=await import('/shared/media/frame-description.ts');
       const {sampleDescription}=await import('/src/media/decoding/frame-resource.ts');
       const {VideoSample}=await import('/node_modules/mediabunny/dist/modules/src/index.js');
@@ -33,12 +33,31 @@ try {
         if(this===source&&type==='2d')sourceDraws++;
         return getContext.call(this,type,...args);
       };
-      await gpu.initializeGpuPresentation([source]);
+      await gpu.initializeGpuPresentation([source], settings);
       setPresentationGeometry(source,geometry);
       const read=()=>[...captureFrame(source).getContext('2d').getImageData(0,0,source.width,source.height).data];
       const delta=(a,b)=>Math.max(...a.map((v,i)=>Math.abs(v-b[i])));
       const settleGpu=async label=>{await gpu.gpuDrain(source);await new Promise(r=>setTimeout(r,0));if(source.dataset.colorOutputReason==='webgpu-resource-error')throw Error(`GPU resource error after ${label}`);};
       const cases=[];
+      // Count actual submissions and binding allocations, without asserting timing
+      // or relying on backend-specific memory counters.
+      const inspectDraws = (makeFrame) => {
+        const device = GPUDevice.prototype;
+        const bind = device.createBindGroup, encode = device.createCommandEncoder;
+        let groups = 0, encoders = 0;
+        try {
+          paintFrame(source, makeFrame(0));
+          device.createBindGroup = function(...args) { groups++; return bind.apply(this, args); };
+          device.createCommandEncoder = function(...args) { encoders++; return encode.apply(this, args); };
+          for (const rotation of [0, 90, 180, 270, 0]) paintFrame(source, makeFrame(rotation));
+        } finally {
+          device.createBindGroup = bind;
+          device.createCommandEncoder = encode;
+        }
+        return { groups, encoders };
+      };
+      const probe = yuvFixture();
+      const draws = { yuv: inspectDraws(rotation => ({ ...probe, kind: 'yuv', width: 5, height: 3, rotation })) };
       for(const depth of [8,10,12,16])for(const semi of [false,true])for(const full of [false,true])for(const matrix of ['bt709','smpte170m','bt2020-ncl']){
         const f=yuvFixture(depth,semi,full,matrix),frame={kind:'yuv',description:f.description,pixels:f.pixels,width:5,height:3};
         paintFrame(source,frame);cases.push({depth,semi,full,matrix,max:delta(read(),yuvToRgba(f.description,f.pixels))});
@@ -49,6 +68,39 @@ try {
         cases.push({transfer,depth,semi,max:delta(read(),yuvToRgba(f.description,f.pixels))});
       }
       await settleGpu('YUV');
+      // Resize the CPU-converted source, including the clamped edges. A direct
+      // interpolation of YUV codes would diverge on saturated colors and HDR.
+      setPresentationGeometry(source,{width:4,height:3,imageWidth:4,imageHeight:3,zoom:1,offsetX:0,offsetY:0,dpr:1});
+      for (const location of [1, 2, 3, 4, 5, 6]) for (const semi of [false, true]) {
+        const depth = [8, 10, 12][location % 3], hdr = depth > 8 && semi;
+        const { description: d, pixels: raw, write } = yuvFixture(depth, semi, false, hdr ? 'bt2020-ncl' : 'bt709', 11, 9);
+        if (hdr) d.color.transfer = depth === 10 ? 'pq' : 'hlg';
+        for (let c = 1; c <= 2; c++) for (let y = 0; y < 5; y++) for (let x = 0; x < 6; x++) {
+          write(c, x, y, (32 + (x * 73 + y * 99 + c * 17) % 190) * 2 ** (depth - 8));
+        }
+        d.visibleRect = { x: 1, y: 1, width: 9, height: 7 };
+        d.width = 9;
+        d.height = 7;
+        d.yuv.chromaLocation = location;
+        // Intentionally unaligned 16-bit samples, with unused high padding bits.
+        const pixels = new Uint8ClampedArray(raw.length + 1);
+        pixels.set(raw, 1);
+        for (const plane of d.yuv.planes) plane.offset++;
+        d.byteLength = pixels.byteLength;
+        if (depth > 8) for (let i = 2; i < pixels.length; i += 2) pixels[i] |= 0xf0;
+        paintFrame(source,{kind:'yuv',description:d,pixels,width:9,height:7});
+        const rgb = yuvToRgba(d, pixels), viewport = await gpu.gpuCaptureViewport(source);
+        const expected = [];
+        const mix = (a, b, t) => a + (b - a) * t;
+        for (let y = 0; y < 3; y++) for (let x = 0; x < 4; x++) for (let c = 0; c < 4; c++) {
+          const u = (x + .5) * 9 / 4 - .5, v = (y + .5) * 7 / 3 - .5;
+          const x0 = Math.floor(u), y0 = Math.floor(v);
+          const row = j => mix(rgb[(j * 9 + x0) * 4 + c], rgb[(j * 9 + x0 + 1) * 4 + c], u - x0);
+          expected.push(Math.round(mix(row(y0), row(y0 + 1), v - y0)));
+        }
+        cases.push({ downscale: true, depth, location, semi, max: delta([...viewport], expected) });
+      }
+      setPresentationGeometry(source, geometry);
       const f=yuvFixture(10,true,false,'bt709',5,3,6);
       f.description.visibleRect={x:1,y:1,width:3,height:1};f.description.width=3;f.description.height=1;
       const reference=yuvToRgba(f.description,f.pixels);
@@ -65,7 +117,7 @@ try {
       cases.push({ownership:true,max:delta(read(),expected)});
       const commit=frame.presentedCommit;
       for(const channel of ['y','u','v','rgb']){
-        setPresentationChannel(channel);redrawPresentationChannel();
+        settings.channel = channel;redrawPresentationChannel();
         cases.push({channel,max:delta(read(),yuvToRgba(owned.description,owned.pixels,channel))});
         if(frame.presentedCommit!==commit)throw Error('Channel redraw changed frame identity');
       }
@@ -73,9 +125,21 @@ try {
       const eager=sourceDraws;
       const colors=new Uint8ClampedArray([255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255]);
       const rgba=pixels=>({kind:'rgba8',description:rgbaDescription(2,2),pixels,width:2,height:2});
+      draws.rgba = inspectDraws(rotation => ({ ...rgba(colors), rotation }));
       paintFrame(source,rgba(colors));const rgbaPixels=read();
       if(recycled!==1)throw Error('Replaced frame lease was not released');
       await settleGpu('RGBA');
+      // A small synchronization read during capture must also preserve the
+      // furthest pixel, after the temporary WebGPU context is unconfigured.
+      const w = 1921, h = 1081, far = new Uint8ClampedArray(w * h * 4);
+      for (const color of [[17, 85, 253, 255], [219, 3, 109, 255]]) {
+        far.set(color, far.length - 4);
+        paintFrame(source,{kind:'rgba8',description:rgbaDescription(w,h),pixels:far,width:w,height:h});
+        const captured = captureFrame(source);
+        await gpu.gpuDrain(source);
+        const corner = captured.getContext('2d').getImageData(w - 1, h - 1, 1, 1).data;
+        cases.push({ captureEdge: true, max: delta([...corner], color) });
+      }
       const input=new OffscreenCanvas(2,2);input.getContext('2d').putImageData(new ImageData(colors,2,2),0,0);
       const native=[];
       for(const rotation of [0,90,180,270]){
@@ -106,30 +170,53 @@ try {
           cases.push({sampling:size,x,pixel:[...pixel],expected,max:Math.abs(pixel[0]-expected)});
         }
       }
+      // Rotating source rows into stripes gives an independent filter oracle.
+      // Include margins so the viewport can be larger than a downscaled image.
+      for (const rotation of [90, 270]) for (const [width, height, zoom] of [[8, 2, 2], [2, 8, .5]]) {
+        const pixels = new Uint8ClampedArray(width * height * 4);
+        for (let i = 0; i < pixels.length / 4; i++) pixels.set([Math.floor(i / width) % 2 * 255, 0, 0, 255], i * 4);
+        const view = { width: zoom > 1 ? 6 : 18, height: width * zoom, imageWidth: height, imageHeight: width, zoom, offsetX: 0, offsetY: 0, dpr: 1 };
+        setPresentationGeometry(source, view);
+        paintFrame(source, { kind: 'rgba8', description: rgbaDescription(width, height), width, height, pixels, rotation });
+        const submitted = gpu.gpuDrain(source);
+        const screen = new OffscreenCanvas(view.width, view.height).getContext('2d');
+        screen.drawImage(document.querySelector('.frame-presentation'), 0, 0);
+        const start = (view.width - 4) / 2;
+        const red = data => Array.from({ length: 4 }, (_, x) => data[4 * (start + x)]);
+        const expected = zoom < 1 ? [128, 128, 128, 128] : rotation === 90 ? [255, 255, 0, 0] : [0, 0, 255, 255];
+        const presented = red(screen.getImageData(0, 0, view.width, 1).data);
+        await submitted;
+        const captured = red(await gpu.gpuCaptureViewport(source));
+        cases.push({ rotation, zoom, presented, captured, expected, max: Math.max(delta(presented, expected), delta(captured, expected)) });
+      }
       setPresentationGeometry(source,geometry);
       paintFrame(source,{kind:'rgba8',description:rgbaDescription(1,1),width:1,height:1,pixels:new Uint8ClampedArray([255,0,0,128])});
-      await gpu.gpuDrain(source);
-      const alpha=read();await Promise.resolve();
+      // Flush the command batch and consume the swap texture in the same turn.
+      // Waiting for GPU completion first may let the canvas advance to a new texture.
+      const submitted = gpu.gpuDrain(source);
       const surface=document.querySelector('.frame-presentation'),mix=new OffscreenCanvas(surface.width,surface.height),ctx=mix.getContext('2d');
       ctx.fillStyle='blue';ctx.fillRect(0,0,mix.width,mix.height);ctx.drawImage(surface,0,0);
       const center=[...ctx.getImageData(16,10,1,1).data],margin=[...ctx.getImageData(0,0,1,1).data];
+      await submitted;
+      const alpha = read();
       disposePresentation();
       const nativeGpu=navigator.gpu, unavailable=[];
       let paintRejected=false,captureRejected=false;
       for(const [label,api] of [['missing-api',undefined],['missing-adapter',{requestAdapter:async()=>null}],
         ['device-failure',{requestAdapter:async()=>({requestDevice:async()=>{throw Error('Injected device failure');}})}],['missing-context',nativeGpu]]){
         denyContext=label==='missing-context';Object.defineProperty(navigator,'gpu',{value:api,configurable:true});
-        let failed=false;try{await gpu.initializeGpuPresentation([source]);}catch(error){failed=/WebGPU/.test(error.message);}
+        let failed=false;try{await gpu.initializeGpuPresentation([source], settings);}catch(error){failed=/WebGPU/.test(error.message);}
         unavailable.push({label,failed});
         try{paintFrame(source,rgba(colors));}catch{paintRejected=true;}
         try{captureFrame(source);}catch{captureRejected=true;}
       }
       const hidden=source.classList.contains('frame-source');
       disposePresentation();HTMLCanvasElement.prototype.getContext=getContext;
-      return {cases,native,hdr,rgbaPixels,expected:[...colors],alpha,center,margin,glContexts,eager,unavailable,paintRejected,captureRejected,hidden,surfaces:document.querySelectorAll('.frame-presentation').length};
+      return {draws,cases,native,hdr,rgbaPixels,expected:[...colors],alpha,center,margin,glContexts,eager,unavailable,paintRejected,captureRejected,hidden,surfaces:document.querySelectorAll('.frame-presentation').length};
     });
     for(const r of [...result.cases,...result.native,...result.hdr])assert.ok(r.max<=1,JSON.stringify(r));
     for(const r of result.hdr){assert.equal(r.executor,'webgpu-browser-sdr');assert.equal(r.repeat,0);}
+    assert.deepEqual(result.draws, { yuv: { groups: 0, encoders: 5 }, rgba: { groups: 0, encoders: 5 } });
     assert.deepEqual(result.rgbaPixels,result.expected);
     assert.deepEqual(result.alpha,[255,0,0,128]);assert.deepEqual(result.center,[128,0,127,255]);assert.deepEqual(result.margin,[0,0,255,255]);
     assert.equal(result.glContexts,0);assert.equal(result.surfaces,0);
@@ -164,7 +251,8 @@ try {
     `}));
     await recovery.goto(`http://127.0.0.1:${server.httpServer.address().port}/gpu-recovery-test`);
     await recovery.evaluate(async () => {
-      const { setColorMode } = await import('/src/media/policy/color-mode.ts');setColorMode('reference');
+      const { defaultPresentationSettings } = await import('/src/presentation/presentation-channel.ts');
+      const settings = { ...defaultPresentationSettings(), colorMode: 'reference' };
       const gpu = await import('/src/presentation/webgpu-presenter.ts');
       const presenter = await import('/src/presentation/presenter.ts');
       const { yuvFixture } = await import('/test/helpers/yuv-fixture.ts');
@@ -174,9 +262,9 @@ try {
       const resources=new SessionResources();let notices=0;
       presenter.bindPresentationResources(source,resources,()=>{notices++;});
       const geometry={width:100,height:60,imageWidth:100,imageHeight:60,zoom:1,offsetX:0,offsetY:0,dpr:1};
-      await gpu.initializeGpuPresentation([source]);presenter.setPresentationGeometry(source,geometry);presenter.paintFrame(source,frame);
+      await gpu.initializeGpuPresentation([source], settings);presenter.setPresentationGeometry(source,geometry);presenter.paintFrame(source,frame);
       const read=()=>[...presenter.captureFrame(source).getContext('2d').getImageData(0,0,5,3).data];
-      window.recoveryTest={gpu,presenter,source,resources,frame,expected:read(),read,notices:()=>notices};
+      window.recoveryTest={gpu,settings,presenter,source,resources,frame,expected:read(),read,notices:()=>notices};
       f.pixels.fill(0);window.testDevices[0].lose();
     });
     await recovery.waitForFunction(() => window.releaseGpu && document.getElementById('source').dataset.presentationRecovery === 'recovering');
@@ -196,12 +284,12 @@ try {
     assert.equal(await recovery.evaluate(()=>{try{window.recoveryTest.read();return false;}catch{return true;}}),true);
     await recovery.evaluate(async () => {
       window.deadNextDevice=true;let rejected=false;
-      try{await window.recoveryTest.gpu.initializeGpuPresentation([window.recoveryTest.source]);}catch{rejected=true;}
+      try{await window.recoveryTest.gpu.initializeGpuPresentation([window.recoveryTest.source], window.recoveryTest.settings);}catch{rejected=true;}
       if(!rejected)throw Error('Already-lost initialization succeeded');
     });
     await recovery.evaluate(() => {
       window.holdNextGpu=true;window.releaseGpu=null;
-      window.lateInitialization=window.recoveryTest.gpu.initializeGpuPresentation([window.recoveryTest.source]);
+      window.lateInitialization=window.recoveryTest.gpu.initializeGpuPresentation([window.recoveryTest.source], window.recoveryTest.settings);
     });
     await recovery.waitForFunction(()=>window.releaseGpu);
     const remaining = await recovery.evaluate(() => {

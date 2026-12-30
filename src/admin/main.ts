@@ -1,3 +1,4 @@
+import { requireElement as $ } from '../ui/require-element.ts';
 import { installAdminLibraryBrowser } from './library-browser.ts';
 import { PollingCadence } from '../services/polling-cadence.ts';
 import { confirmedActor, observeIdentity } from '../services/identity.ts';
@@ -9,12 +10,13 @@ import { installLanguageControls } from '../ui/language.ts';
 import { installFocusFeedback } from '../ui/focus-feedback.ts';
 import { installToasts } from '../ui/toast.ts';
 import { installTooltips } from '../ui/tooltips.ts';
-import { installChoiceMenu } from '../ui/choice-menu.ts';
+import { installPager } from '../ui/pagination.ts';
+import { installListSwitch } from '../ui/list-controls.ts';
 import { installLiveLocalization, localizedText, localizedFragment, localizedAttribute, type LocalizedValue } from '../ui/live-localization.ts';
-import { initializeLanguage, onLanguageChange, formatDate, t, th, msg } from '../i18n.ts';
+import { initializeLanguage, onLanguageChange, formatBytes, formatDate, t, th, msg } from '../i18n.ts';
 import { chooseInitialIdentity } from '../ui/identity-onboarding.ts';
 import { installAnnotationAdmin } from './annotations.ts';
-import { emptyState, installRecordNavigation, storageBytes } from './presentation.ts';
+import { emptyState, installRecordNavigation } from './presentation.ts';
 import { installOverview, type OverviewStatus } from './overview.ts';
 import { renderLogStorage } from './log-storage.ts';
 import { installCaches } from './caches.ts';
@@ -24,11 +26,14 @@ import { randomUUID } from '../../shared/utils/uuid.ts';
 import '../themes/accessibility.css';
 import '../style.css';
 import './style.css';
+import './storage.css';
+import './records.css';
+import './monitoring.css';
 import { observeTheme } from '../ui/theme.ts';
 import { icon } from '../ui/icons.ts';
 import { installMeasurements } from './measurement.ts';
 import { adminShell, PANES } from './shell.ts';
-import type {RootConfiguration as RootConfig,LogPage,LogDocument,LibraryScanStatus,RequestPage} from '../../shared/service/admin.ts';
+import type {RootConfiguration as RootConfig,LogPage,UploadedLogReport,LibraryScanStatus,RequestPage} from '../../shared/service/admin.ts';
 
 type Root = { id: string; name: string; path: string };
 
@@ -42,7 +47,6 @@ toasts.stack.classList.add('admin-toast-stack');
 installFocusFeedback(life.signal);
 const app = document.getElementById('admin-app')!; mountLocalizedShell(app, adminShell, life.signal);
 installLanguageControls(life.signal);
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const adminLayout = app.querySelector<HTMLElement>('.admin-layout')!;
 let navigationCollapsed = false;
 try { navigationCollapsed = localStorage.getItem('voidplayer.admin.navigationCollapsed') === 'true'; } catch {}
@@ -63,7 +67,6 @@ $('admin-navigation-toggle').addEventListener('click', () => {
 syncNavigation();
 const disposeTheme = observeTheme();
 const text = (id: string, value: LocalizedValue) => { localizedText($(id), value); };
-const bytes = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`;
 const stateLabelValues = () => ({ ready: t(msg("admin.stateReady", "可用")), offline: t(msg("admin.stateOffline", "存储离线")), scanning: t(msg("admin.stateScanning", "扫描中")), partial: t(msg("admin.statePartial", "部分路径不可读")), cancelled: t(msg("admin.stateCancelled", "已停止")), unscanned: t(msg("admin.stateUnscanned", "等待扫描")), error: t(msg("admin.stateError", "扫描出错")), completed: t(msg("admin.measureDone", "已完成")), failed: t(msg("admin.stateFailed", "失败")), running: t(msg("admin.measureRunning", "进行中")), interrupted: t(msg("admin.stateInterrupted", "上次任务被中断")) });
 let stateLabels: Record<string,string> = stateLabelValues();
 onLanguageChange(() => { stateLabels = stateLabelValues(); }, life.signal);
@@ -71,7 +74,7 @@ const updateTitle = () => { document.title = t(msg('admin.pageTitle', '管理 ·
 onLanguageChange(updateTitle, life.signal); updateTitle();
 let statusError = false;
 let pane = 'overview', rootConfig: RootConfig | null = null, rootDirty = false, rootSaving = false;
-let polling = false, errorsOffset = 0, errorsJob: unknown = null;
+let polling = false, errorsOffset = 0, errorsJob: unknown = null, pagingErrors = false;
 let scanStatus: LibraryScanStatus | null = null;
 const postingScans = new Set<string>();
 let rootStates: LibraryScanStatus['roots'] = [], recentRequests: Record<string, unknown>[] = [];
@@ -101,10 +104,15 @@ async function api<T>(url: string, method = 'GET', body?: unknown, headers: Reco
   return value;
 }
 const act = async (action: () => Promise<void>) => { try { await action(); } catch (error) { if (!life.signal.aborted) notice(() => requestError(error), true); } };
-const pageSizeMenu = installChoiceMenu('logs-page-size', () => [20, 40, 100].map(value => ({
-  value: String(value), label: t(msg('admin.itemsPerPage', '{count} 条 / 页'), { count: value }),
-})), value => void act(() => goLogPage(1, Number(value))), undefined, undefined, undefined, () => !loadingLogs);
-life.signal.addEventListener('abort', () => pageSizeMenu.dispose(), { once: true });
+const logSizes = [20, 40, 100];
+const logPager = installPager($('logs-pager'), life.signal, (page, size) => void act(() => goLogPage(page, size)), logSizes);
+const errorPager = installPager($('errors-pager'), life.signal, page => void act(async () => {
+  pagingErrors = true;
+  syncErrorPages();
+  try { await loadScan((page - 1) * 100); }
+  finally { pagingErrors = false; syncErrorPages(); }
+}));
+installListSwitch(document.querySelector<HTMLElement>('.admin-log-tabs')!, life.signal);
 function pendingRoot() {
   return [...$('root-editor').querySelectorAll<HTMLElement>('.admin-root-row')].find(row => !rootConfig?.roots.some(root => root.id === row.dataset.id));
 }
@@ -114,6 +122,8 @@ function updateRootActions() {
   $('add-root').toggleAttribute('disabled', rootSaving || !rootConfig?.writable || !!pendingRoot());
   for (const control of $('root-editor').querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button:not(.admin-root-scan)')) control.disabled = rootSaving || !rootConfig?.writable;
   $('roots-form').setAttribute('aria-busy',String(rootSaving));
+  $('roots-draft-state').hidden = !rootDirty;
+  $('roots-empty').hidden = !rootConfig || $('root-editor').childElementCount > 0;
   renderRootStates();
 }
 function readDraft(): Root[] {
@@ -121,7 +131,7 @@ function readDraft(): Root[] {
 }
 function rootRow(root: Root) {
   const row = document.createElement('div'); row.className = 'admin-root-row'; row.dataset.id = root.id;
-  localizedFragment(row, () => `<label><input data-field="name" aria-label="${th(msg("admin.dirNameAria", "目录名称"))}" placeholder="${th(msg("admin.dirNamePh", "例如：拍摄素材"))}" required maxlength="120"></label><label><input data-field="path" aria-label="${th(msg("admin.serverPathAria", "服务器上的目录路径"))}" placeholder="${th(msg("admin.serverPathPh", "填写完整目录路径"))}" required maxlength="4096" spellcheck="false"></label><button type="button" class="icon-button admin-root-scan">${icon('refreshRegular')}</button><button type="button" class="icon-button admin-danger" aria-label="${th(msg("admin.removeDir", "移除目录"))}" title="${th(msg("admin.removeDirTitle", "移出媒体库，不删除文件"))}">${icon('trash')}</button>`);
+  localizedFragment(row, () => `<label><input data-field="name" aria-label="${th(msg("admin.dirNameAria", "目录名称"))}" placeholder="${th(msg("admin.dirNamePh", "例如：拍摄素材"))}" required maxlength="120"></label><label><input data-field="path" aria-label="${th(msg("admin.serverPathAria", "服务器上的目录路径"))}" placeholder="${th(msg("admin.serverPathPh", "填写完整目录路径"))}" required maxlength="4096" spellcheck="false"></label><span class="admin-root-state"></span><button type="button" class="icon-button admin-root-scan">${icon('refreshRegular')}</button><button type="button" class="icon-button admin-danger" aria-label="${th(msg("admin.removeDir", "移除目录"))}" title="${th(msg("admin.removeDirTitle", "移出媒体库，不删除文件"))}">${icon('trash')}</button>`);
   row.querySelector<HTMLInputElement>('[data-field=name]')!.value = root.name;
   const pathInput = row.querySelector<HTMLInputElement>('[data-field=path]')!;
   pathInput.value = root.path;
@@ -161,12 +171,16 @@ function renderRootStates() {
     button.setAttribute('aria-disabled',String(rootSaving || draft || busy));
     button.setAttribute('aria-busy',String(busy));
     button.dataset.state=code;
+    const labelState = () => draft ? t(msg('admin.rootDraft', '待保存'))
+      : code === 'ready' ? t(msg('admin.rootScanned', '已扫描')) : stateLabels[code] ?? code;
+    const state = row.querySelector<HTMLElement>('.admin-root-state')!;
+    state.dataset.state = code;
+    localizedText(state, labelState);
     button.querySelector('.icon')!.classList.toggle('share-spinner',busy);
     localizedAttribute(button,'aria-label',() => t(msg('admin.scanRoot','扫描目录：{name}'),{name:name.value.trim()}));
     localizedAttribute(button,'data-tooltip',() => {
       const label=t(msg('admin.scanRoot','扫描目录：{name}'),{name:name.value.trim()});
-      const state=draft ? t(msg('admin.rootDraft','待保存'))
-        : code==='ready' ? t(msg('admin.rootScanned','已扫描')) : stateLabels[code]??code;
+      const state = labelState();
       const current=scanStatus?.scanning && scanStatus.job?.current_root===root?.id;
       const progress=current ? t(msg('admin.scanCurrentProgress','本轮已读取 {directories, plural, other {# 个目录}}、{media, plural, other {# 个媒体}}'),
         {directories:Number(scanStatus?.job?.visited??0),media:Number(scanStatus?.job?.files??0)}) : '';
@@ -195,10 +209,10 @@ function renderStatus(value: OverviewStatus) {
   analysisSettings.update(value.analysis);
   const seconds = Math.floor(value.uptimeSeconds), hours = Math.floor(seconds / 3600);
   text('uptime', () => hours ? t(msg("admin.hoursMinutes", "{h} 小时 {m} 分"), { h: hours, m: Math.floor(seconds % 3600 / 60) }) : t(msg("activity.durationMinutesSeconds", "{m} 分 {s} 秒"), { m: Math.floor(seconds / 60), s: seconds % 60 }));
-  text('memory', () => storageBytes(value.memory.rss)); text('cpu', () => `${value.cpuPercent.toFixed(1)}%`); text('connections', () => String(value.http.connections));
+  text('memory', () => formatBytes(value.memory.rss)); text('cpu', () => `${value.cpuPercent.toFixed(1)}%`); text('connections', () => String(value.http.connections));
   text('version', () => `${value.version} · ${value.revision}`); text('runtime', () => `${value.runtime} · ${value.platform}`);
   text('data-dir', () => value.dataDir); text('identity', () => value.identity.name); localizedAttribute($('identity'), 'data-tooltip', () => value.identity.id);
-  text('system-memory', () => `${storageBytes(value.memory.systemFree)} / ${storageBytes(value.memory.systemTotal)}`);
+  text('system-memory', () => `${formatBytes(value.memory.systemFree)} / ${formatBytes(value.memory.systemTotal)}`);
   const free = $<HTMLMeterElement>('system-free-meter');
   free.hidden = value.memory.systemTotal <= 0;
   if (!free.hidden) free.value = value.memory.systemFree / value.memory.systemTotal;
@@ -219,7 +233,7 @@ async function poll(force = false) {
   if (polling) return;
   polling = true;
   try {
-    if (scanCadence.ready(pane === 'library') || force && pane === 'library') await loadScan();
+    if (!pagingErrors && (scanCadence.ready(pane === 'library') || force && pane === 'library')) await loadScan();
     if (requestCadence.ready(pane === 'logs' && logsMode === 'requests' && logPages.requests.page === 1)
       || force && pane === 'logs' && logsMode === 'requests') {
       await loadRequests();
@@ -256,28 +270,51 @@ async function loadRequests(target = logPages.requests.page, pageSize = logPages
     syncLogViews();
   } catch (error) {
     if (!controller.signal.aborted) {
-      if (!cached && logsMode === 'requests') { logsMode = 'uploads'; syncLogViews(); }
+      if (requestSnapshot?.actor !== actor && logsMode === 'requests') { logsMode = 'uploads'; syncLogViews(); }
       throw error;
     }
   }
   finally { if (requestAbort === controller) requestAbort = undefined; }
 }
-async function loadScan() {
+function syncErrorPages() {
+  const count = Number(scanStatus?.job?.errors ?? 0);
+  errorPager.sync({ page: 1 + errorsOffset / 100, pages: Math.max(1, Math.ceil(Math.min(count, 1000) / 100)), busy: pagingErrors });
+}
+async function loadScan(offset = errorsOffset): Promise<void> {
   const sequence = ++scanSequence;
-  const value = await api<Scan>(`/api/library/scan?offset=${errorsOffset}`);
+  const value = await api<Scan>(`/api/library/scan?offset=${offset}`);
   if (sequence !== scanSequence) return;
+  if (offset && (errorsJob !== value.job?.id || offset >= Number(value.job?.errors ?? 0))) return loadScan(0);
+  errorsJob = value.job?.id;
+  errorsOffset = offset;
   scanStatus=value; rootStates = value.roots; renderRootStates();
   scanCadence.observe([value.ready, value.scanning, value.job?.state, value.job?.files, value.job?.errors,
     value.inventory,value.queuedDirectories,value.job?.current_path,value.roots.map(root => [root.id, root.state, root.error])], value.scanning || value.queuedDirectories>0 || value.inventory.pending>0);
-  if (errorsJob !== value.job?.id) { errorsJob = value.job?.id; if (errorsOffset) { errorsOffset = 0; return loadScan(); } }
-  const nodes = value.errors.map(error => { const row = document.createElement('div'); row.className = 'admin-error-row';
-    const name = document.createElement('strong'); localizedText(name, () => `${value.roots.find(r => r.id === error.root_id)?.name ?? error.root_id} / ${error.path || t(msg("admin.rootFallback", "(根目录)"))}`);
-    const code = document.createElement('span'); const rawCode = String(error.code); localizedText(code, () => ({ ENOENT: t(msg("admin.errNoEnt", "路径不存在")), EACCES: t(msg("admin.errAccess", "无法读取此目录")), EPERM: t(msg("admin.errAccess", "无法读取此目录")), ESTORAGECHANGED: t(msg("admin.errStorage", "网络存储已断开")) } as Record<string, string>)[rawCode] ?? rawCode); localizedAttribute(code, 'title', () => rawCode); row.append(name, code); return row; });
+  const nodes = value.errors.map(error => {
+    const row = document.createElement('div');
+    row.className = 'admin-error-row';
+    const name = document.createElement('strong');
+    const root = value.roots.find(r => r.id === error.root_id)?.name ?? error.root_id;
+    localizedText(name, () => `${root} / ${error.path || t(msg('admin.rootFallback', '(根目录)'))}`);
+    const code = document.createElement('span');
+    const rawCode = String(error.code);
+    localizedText(code, () => {
+      switch (rawCode) {
+        case 'ENOENT': return t(msg('admin.errNoEnt', '路径不存在'));
+        case 'EACCES': case 'EPERM': return t(msg('admin.errAccess', '无法读取此目录'));
+        case 'ESTORAGECHANGED': return t(msg('admin.errStorage', '网络存储已断开'));
+        case 'provider-scan-limit': return t(msg('admin.errProviderLimit', '外部媒体源超出扫描上限'));
+        default: return rawCode;
+      }
+    });
+    localizedAttribute(code, 'title', () => rawCode);
+    row.append(name, code);
+    return row;
+  });
   $('scan-errors').replaceChildren(...nodes);
-  const count = Number(value.job?.errors ?? 0); $('scan-issues').hidden = count === 0; $('scan-error-pages').hidden = count <= 100;
+  const count = Number(value.job?.errors ?? 0); $('scan-issues').hidden = count === 0; $('errors-pager').hidden = count <= 100;
   text('scan-error-count', () => count ? t(msg("admin.scanErrors", "{count, plural, other {# 处读取错误}}{truncated}"), {count,truncated:value.errorDetailsTruncated ? t(msg('admin.errorTruncated', ' · 详情保留前 1000 条')) : ''}) : t(msg("admin.noReadErrors", "本次扫描没有读取错误")));
-  $('errors-prev').toggleAttribute('disabled', errorsOffset === 0);
-  $('errors-next').toggleAttribute('disabled', errorsOffset + value.errors.length >= Math.min(count, 1000));
+  syncErrorPages();
 }
 const logNavigation = installRecordNavigation($('uploads-view'), life.signal);
 const reportDetail = $('log-json').closest<HTMLElement>('.admin-record-detail')!;
@@ -296,22 +333,23 @@ async function loadLogs(target = logPages.uploads.page, pageSize = logPages.uplo
   const sequence = ++listSequence;
   const page = await api<LogPage>(`/api/admin/logs?page=${target}&pageSize=${pageSize}`);
   if (sequence !== listSequence) return;
-  renderLogStorage($('log-storage'), page.storage, bytes);
+  renderLogStorage($('log-storage'), page.storage);
   const users = await api<{ users: { id: string; name: string }[] }>('/api/users').catch(() => ({ users: [] }));
   if (sequence !== listSequence) return;
   for (const user of users.users) userNames.set(user.id, user.name);
   Object.assign(logPages.uploads, { page: page.page ?? 1, pages: page.pages ?? 1, total: page.total ?? page.entries.length,
     pageSize: page.pageSize ?? pageSize });
+  if (selectedLog && !page.entries.some(entry => entry.name === selectedLog!.name && entry.version === selectedLog!.version)) clearLog();
   if (!page.entries.length) {
-    $('log-list').replaceChildren(emptyState(() => page.enabled ? t(msg("admin.noUploadedLogs", "暂无上传日志")) : t(msg("admin.logsDisabled", "未开启日志接收")), () => page.enabled ? t(msg("admin.logsEmptyHint", "在播放器的“设置 → 日志”中点击“上传日志”，即可在这里查看")) : t(msg("admin.logsNoDir", "服务器未设置日志接收目录，你仍可在播放器中下载本地日志")), true)); syncLogViews(); return;
+    $('log-list').replaceChildren(emptyState(() => page.enabled ? t(msg("admin.noUploadedLogs", "暂无上传日志")) : t(msg("admin.logsDisabled", "未开启日志接收")), () => page.enabled ? t(msg("admin.logsEmptyHint", "在播放器的“设置 → 日志”中点击“上传日志”，即可在这里查看")) : t(msg("admin.logsNoDir", "服务器未设置日志接收目录，你仍可在播放器中下载本地日志")), { player: true, glyph: 'fileText' })); syncLogViews(); return;
   }
   const rows = page.entries.map((entry, index) => {
-    const button = document.createElement('button'); button.className = 'admin-log-item source-row';
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'admin-log-item source-row';
     button.classList.toggle('source-striped', index % 2 === 1);
     button.classList.toggle('in-use', selectedLog?.name === entry.name); localizedAttribute(button, 'title', () => entry.name);
     button.setAttribute('aria-pressed', String(selectedLog?.name === entry.name));
     const title = document.createElement('strong'); localizedText(title, () => formatDate(entry.receivedAt));
-    const detail = document.createElement('span'); localizedText(detail, () => `${bytes(entry.size)} · ${entry.name.split('-').at(-1)?.replace('.json', '')}`);
+    const detail = document.createElement('span'); localizedText(detail, () => `${formatBytes(entry.size)} · ${entry.name.split('-').at(-1)?.replace('.json', '')}`);
     const drill = document.createElement('span'); drill.className = 'admin-log-chevron'; drill.innerHTML = icon('caretRight');
     button.append(title, detail, drill); button.onclick = () => void act(async () => {
       clearLog(); selectedLog = entry; const request = ++logSequence;
@@ -319,12 +357,12 @@ async function loadLogs(target = logPages.uploads.page, pageSize = logPages.uplo
         row.setAttribute('aria-pressed', String(row === button));
         row.classList.toggle('in-use', row === button);
       }
-      const result = await api<LogDocument>(`/api/admin/logs/${encodeURIComponent(entry.name)}?v=${entry.version}`);
+      const result = await api<UploadedLogReport>(`/api/admin/logs/${encodeURIComponent(entry.name)}?v=${entry.version}`);
       if (request !== logSequence) return;
       logDocument = result.document; ($('log-json') as HTMLTextAreaElement).value = JSON.stringify(result.document, null, 2);
       const receipt = (result.document as { serverReceipt?: { id?: string; actorId?: string } })?.serverReceipt;
       const received = receipt?.id && entry.name.includes(`-${receipt.id}-`);
-      text('log-description', () => received ? t(msg("admin.logUploaderLine", "上传者：{user} · {size}"), { user: userNames.get(receipt.actorId ?? '') ?? receipt.actorId ?? t(msg("admin.unknownUser", "未知")), size: bytes(entry.size) }) : t(msg("admin.historyLogLine", "历史日志 · {size}"), { size: bytes(entry.size) }));
+      text('log-description', () => received ? t(msg("admin.logUploaderLine", "上传者：{user} · {size}"), { user: userNames.get(receipt.actorId ?? '') ?? receipt.actorId ?? t(msg("admin.unknownUser", "未知")), size: formatBytes(entry.size) }) : t(msg("admin.historyLogLine", "历史日志 · {size}"), { size: formatBytes(entry.size) }));
       reportDetail.hidden = false; logNavigation.open();
       $('download-log').removeAttribute('disabled'); $('delete-log').removeAttribute('disabled');
     }); return button;
@@ -349,8 +387,29 @@ function renderRequests() {
     const transfer = typeof request.responseBodyBytes === 'number' ? `${request.responseBodyBytes} B` : '';
     const details = [transfer, request.contentEncoding, target,media?.version?`v=${media.version}`:'',request.range,query?new URLSearchParams(query).toString():''].filter(Boolean).join(' · ');
     row.title = details;
-    const cells = () => [`${formatDate(String(request.t))} · ${userNames.get(String(request.actorId)) ?? (request.actorId === 'local' ? t(msg("admin.localUser", "本机用户")) : request.actorId ?? t(msg("admin.anonymous", "匿名")))} · ${request.clientIp ?? '—'}`, `${request.method} ${request.url}${details?` · ${details}`:''}`, String(request.status), `${request.ms} ms`];
-    for (let i=0; i<4; i++) { const span = document.createElement('span'); localizedText(span, () => cells()[i]); row.append(span); }
+    const who = document.createElement('span'), endpoint = document.createElement('span');
+    const received = document.createElement('time'), actor = document.createElement('small');
+    localizedText(received, () => formatDate(String(request.t)));
+    localizedText(actor, () => {
+      const name = userNames.get(String(request.actorId)) ?? (request.actorId === 'local'
+        ? t(msg('admin.localUser', '本机用户')) : request.actorId ?? t(msg('admin.anonymous', '匿名')));
+      return `${name} · ${request.clientIp ?? '—'}`;
+    });
+    who.append(received, actor);
+    const address = document.createElement('code');
+    address.textContent = `${request.method} ${request.url}`;
+    endpoint.append(address);
+    if (details) {
+      const detail = document.createElement('small');
+      detail.textContent = details;
+      endpoint.append(detail);
+    }
+    const status = document.createElement('span'), duration = document.createElement('span');
+    status.className = 'admin-response-status';
+    status.textContent = String(request.status);
+    status.dataset.category = Number(request.status) >= 400 ? 'error' : Number(request.status) >= 200 ? 'ok' : '';
+    duration.textContent = `${request.ms} ms`;
+    row.append(who, endpoint, status, duration);
     row.dataset.id = id; list.insertBefore(row, list.children[index++] ?? null);
   }
   for (const row of retained.values()) row.remove();
@@ -371,20 +430,10 @@ function syncLogViews() {
 }
 function syncLogPages() {
   const current = logsMode === 'requests' ? logPages.requests : logPages.uploads;
-  const input = $<HTMLInputElement>('logs-page');
-  input.style.width = `calc(${Math.max(2, String(current.pages).length)}ch + 12px)`;
-  if (document.activeElement !== input) input.value = String(current.page);
-  $('logs-prev').toggleAttribute('disabled', current.page <= 1);
-  $('logs-next').toggleAttribute('disabled', current.page >= current.pages);
-  $('log-pages').setAttribute('aria-busy', String(loadingLogs));
-  text('logs-page-count', () => `/ ${current.pages}`);
-  text('logs-record-count', () => t(msg('admin.recordCount', '{total} 条'), { total: current.total }));
-  localizedAttribute($('log-pages'), 'aria-label', () => t(msg('admin.paginationSummary', '第 {page} / {pages} 页，共 {total} 条'), current));
-  pageSizeMenu.sync(String(current.pageSize), t(msg('admin.itemsPerPage', '{count} 条 / 页'), { count: current.pageSize }), true);
-  $('logs-page-size').dataset.pageSize = String(current.pageSize);
-  localizedAttribute($('logs-page-size'), 'data-tooltip', () => t(msg('admin.itemsPerPage', '{count} 条 / 页'), { count: current.pageSize }));
+  $('logs-pager').hidden = current.pages <= 1 && current.total <= logSizes[0];
+  logPager.sync({ ...current, busy: loadingLogs });
+  text('logs-record-count', () => t(msg('admin.recordCount', '{total, plural, other {# 条}}'), { total: current.total }));
 }
-onLanguageChange(syncLogPages, life.signal);
 async function goLogPage(target: number, pageSize = (logsMode === 'requests' ? logPages.requests : logPages.uploads).pageSize) {
   if (loadingLogs || !Number.isSafeInteger(target) || target < 1) return;
   const mode = logsMode, current = mode === 'requests' ? logPages.requests : logPages.uploads;
@@ -395,8 +444,7 @@ async function goLogPage(target: number, pageSize = (logsMode === 'requests' ? l
     if (mode === 'requests') {
       requestEpoch++; requestAbort?.abort(); requestAbort = undefined;
       await loadRequests(target, pageSize);
-    } else { clearLog(); await loadLogs(target, pageSize); }
-    if (navigation === pageNavigation && logsMode === mode) $<HTMLInputElement>('logs-page').value = String(current.page);
+    } else await loadLogs(target, pageSize);
   } finally { if (navigation === pageNavigation) { loadingLogs = false; syncLogPages(); } }
 }
 const analysisSettings = installAnalysisSettings(life.signal, api, notice);
@@ -412,7 +460,16 @@ function revealCurrentCategory() {
 }
 compactNavigation.addEventListener('change', revealCurrentCategory, { signal: life.signal });
 for (const [id] of PANES()) document.querySelector<HTMLButtonElement>(`[data-pane=${id}]`)!.onclick = () => {
-  history.replaceState(null, '', `#${id}`); pane = id; measurements.activate(id === 'measurements'); notice(() => ''); for (const [item] of PANES()) { $(`pane-${item}`).hidden = id !== item; document.querySelector(`[data-pane=${item}]`)!.setAttribute('aria-current', id === item ? 'page' : 'false'); }
+  history.replaceState(null, '', `#${id}`);
+  const changed = pane !== id;
+  pane = id;
+  measurements.activate(id === 'measurements');
+  notice(() => '');
+  for (const [item] of PANES()) {
+    $(`pane-${item}`).hidden = id !== item;
+    document.querySelector(`[data-pane=${item}]`)!.setAttribute('aria-current', id === item ? 'page' : 'false');
+  }
+  if (changed) app.querySelector<HTMLElement>('.admin-content')!.scrollTop = 0;
   revealCurrentCategory();
   if (id === 'overview') void overview.refresh(); else overview.stop();
   libraryBrowser.activate(id === 'library');
@@ -422,6 +479,11 @@ for (const [id] of PANES()) document.querySelector<HTMLButtonElement>(`[data-pan
   if (id === 'caches') caches.activate();
   if (id === 'annotations') annotationAdmin.activate();
   if (id === 'logs') void act(logsMode === 'requests' ? () => poll(true) : loadLogs);
+};
+$('roots-toggle').onclick = () => {
+  const form = $('roots-form');
+  form.hidden = !form.hidden;
+  $('roots-toggle').setAttribute('aria-expanded', String(!form.hidden));
 };
 $('add-root').onclick = () => {
   if (rootSaving || !rootConfig?.writable) return;
@@ -438,20 +500,13 @@ $('roots-form').onsubmit = event => { event.preventDefault(); if (!rootConfig?.w
     finally { rootSaving = false; updateRootActions(); }
   });
 };
-$('errors-prev').onclick = () => { errorsOffset = Math.max(0, errorsOffset - 100); void act(loadScan); };
-$('errors-next').onclick = () => { errorsOffset += 100; void act(loadScan); };
 $('refresh-logs').onclick = () => void act(logsMode === 'uploads' ? loadLogs : () => poll(true));
-$('logs-prev').onclick = () => void act(() => goLogPage((logsMode === 'requests' ? logPages.requests : logPages.uploads).page - 1));
-$('logs-next').onclick = () => void act(() => goLogPage((logsMode === 'requests' ? logPages.requests : logPages.uploads).page + 1));
-$('log-pages').onsubmit = event => {
-  event.preventDefault();
-  void act(() => goLogPage(Number($<HTMLInputElement>('logs-page').value)));
-};
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-log-mode]')) button.onclick = () => {
   if (button.dataset.logMode === logsMode) return;
   pageNavigation++; loadingLogs = false;
   logsMode = button.dataset.logMode!;
   syncLogViews();
+  logPager.reset();
   if (logsMode === 'requests') void act(loadRequests);
   else if (!$('log-list').childElementCount) void act(loadLogs);
 };

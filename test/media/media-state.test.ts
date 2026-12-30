@@ -25,7 +25,7 @@ test('software admission hands its validated frame to presentation without anoth
     },
   });
   try {
-    await source.admitReference!(1);
+    assert.equal(await source.admitReference!(1), source, 'admission returns the reader that follows the selected decoder');
     assert.equal(requests.filter(type => type === 'at').length, 1, 'admission consumes the primed frame');
     source.info.source = { kind: 'library', id: 'a'.repeat(24), url: `/api/media/${'a'.repeat(24)}/content?v=${'b'.repeat(24)}` };
     const first = await source.frameAt(0);
@@ -105,6 +105,36 @@ test('presented source tags retain provenance without replacing resource tags',(
     assert.deepEqual(source.info.output?.color,resourceColor);
     assert.deepEqual(description.color,resourceColor);
   }
+});
+test('equal presentation facts cost no JSON or cloning, while nested plane or target changes advance the revision', t => {
+  const source = { info: { id: 'layout', width: 4, height: 4 } } as MediaSource;
+  const color = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: true };
+  const makeFrame = () => ({
+    width: 4, height: 4,
+    description: rgbaDescription(4, 4, { sourceColor: { ...color }, color: { ...color }, format: 'I420',
+      yuv: { bitDepth: 8, bitShift: 0, subsampleX: 1, subsampleY: 1, semiplanar: false, chromaLocation: 1,
+        planes: [{ offset: 0, stride: 4, width: 4, height: 4 }, { offset: 16, stride: 2, width: 2, height: 2 },
+          { offset: 20, stride: 2, width: 2, height: 2 }] } }),
+    presentation: { requestedTarget: 'sdr', actualTarget: 'sdr', captureTarget: 'sdr', executor: 'webgpu', displayHdr: false,
+      outputColorSpace: 'srgb', outputFormat: 'unorm8', toneMapping: 'standard', contract: 'common-yuv-sdr' },
+  }) as DecodedFrame;
+  assert.equal(recordPresentedFrame(source, makeFrame()), true);
+  const stringify = t.mock.method(JSON, 'stringify');
+  const clone = t.mock.method(globalThis, 'structuredClone');
+  const frame = makeFrame();
+  for (let i = 0; i < 60; i++) assert.equal(recordPresentedFrame(source, frame), false);
+  const calls = [stringify.mock.callCount(), clone.mock.callCount()];
+  t.mock.restoreAll();
+  assert.deepEqual(calls, [0, 0]);
+  frame.description.yuv!.planes[2].stride++;
+  assert.equal(recordPresentedFrame(source, frame), true);
+  frame.presentation!.displayHdr = true;
+  assert.equal(recordPresentedFrame(source, frame), true);
+  frame.description.sourceColor!.fullRange = false;
+  assert.equal(recordPresentedFrame(source, frame), true);
+  assert.equal(source.info.metadataRevision, 4);
+  assert.equal(source.info.output?.sourceColor?.fullRange, false);
+  assert.equal(source.info.output?.color.fullRange, true);
 });
 test('real WASM prefetch never changes displayed metadata; seek changes UI/Agent state after drawing',async()=>{
   const file=new File([await readFile(new URL('../../fixtures/fate/h264--extradata-reload-multi-stsd.mov',import.meta.url))],'multi.mov');

@@ -1,4 +1,5 @@
-export type Actor = { id: string; name: string; kind?: "named" | "guest" };
+import type { Actor } from '../../shared/service/identity.ts';
+export type { Actor } from '../../shared/service/identity.ts';
 type Health = {
   service: string;
   actor: Actor | null;
@@ -13,7 +14,7 @@ type Health = {
 };
 let actor: Actor | null = null;
 let pending: Promise<Health> | undefined;
-let queue: Promise<unknown> = Promise.resolve();
+let queue: Promise<unknown> | undefined;
 export const currentActor = () => actor;
 function remember(next: Actor | null) {
   if (actor?.id === next?.id && actor?.name === next?.name) return;
@@ -29,7 +30,7 @@ function remember(next: Actor | null) {
   );
 }
 function serialize<T>(run: () => Promise<T>): Promise<T> {
-  const result = queue.then(run);
+  const result = (queue ?? Promise.resolve()).then(run);
   queue = result.catch(() => {});
   return result;
 }

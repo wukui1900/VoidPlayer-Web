@@ -1,7 +1,8 @@
+import { requireElement as $ } from './require-element.ts';
 import { configureSplitter } from './splitter.ts';
 import { localOnly } from '../services/build-profile.ts';
 import { parseLibraryLocationLink } from './library-link.ts';
-import { installBitstreamControls } from './bitstream-controls.ts';
+import { installLazyOverlay } from './analysis/lazy-overlay.ts';
 import { t, msg } from '../i18n.ts';
 import { installSourceActivity } from './source-activity.ts';
 import { installTrackColumnResize } from './track-column-resize.ts';
@@ -25,7 +26,6 @@ import type { WorkbenchShared, WorkbenchState } from './workbench/shared.ts';
 import { PANEL_SHORTCUTS, shortcutTooltip } from './shortcuts.ts';
 
 type Action = (action: () => unknown | Promise<unknown>, name?: string, data?: unknown) => Promise<void>;
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const HISTORY_KEY = 'voidplayer.sources.v1';
 function readHistory() { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]'); } catch { return []; } }
 
@@ -61,10 +61,10 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
     onAudioToggle: enabled => audioAuto.manualToggle(enabled),
     resize: value => resize(value), dockHeight: () => dockHeight, annotationHeightDelta,
   };
-  const bitstream = installBitstreamControls(session,
+  const bitstream = installLazyOverlay(session,
     Object.fromEntries(SLOTS.map(slot => [slot, $<HTMLCanvasElement>(`canvas-${slot}`)])) as Record<Slot, HTMLCanvasElement>, {
       selected: () => view.selected,
-    });
+    }, $<HTMLButtonElement>('toggle-analysis-overlay'), act);
   const tracks = createTracksPane(shared);
   const sources = createSourcesPane(shared);
   sources.wireSourceControls();
@@ -77,7 +77,7 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
   function select(slot: Slot) {
     view.selected = slot;
     tracks.resetInspectorSignature();
-    render(session.getState());
+    render(session.getViewState());
     analysis.refreshTarget();
   }
   function syncPanels() {
@@ -97,7 +97,7 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
     view.setPanel(panel, open, window.innerWidth);
     syncPanels();
     if (!open) { tracks.hideSeekPreview(); annotations.hidePreview(); }
-    render(session.getState());
+    render(session.getViewState());
     if (panel === 'sources' && open) {
       sources.renderSources();
       sources.ensureLibrary();
@@ -213,7 +213,7 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
   resize(dockHeight); syncPanels();
   void sources.refreshLibrary();
   return {
-    localize() { tracks.localize(session.getState()); sources.localize(); bitstream.localize(); syncPanels();
+    localize() { tracks.localize(session.getViewState()); sources.localize(); bitstream.localize(); syncPanels();
       resizer.setAttribute('aria-valuetext',t(msg('ui.pixelWidth','{width} 像素'),{width:dockHeight}));
       analysisResizer.setAttribute('aria-valuetext',t(msg('ui.pixelWidth','{width} 像素'),{width:analysisHeight})); },
     render, renderProgress, refreshLibrary: () => sources.refreshLibrary(), selected: () => view.selected,
@@ -231,10 +231,10 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
       const sourcesState = layout.sources ?? { tab: 'available', query: '', root: '', directory: '', search: '', all: false };
       const browsing = sources.beginRestore(sourcesState);
       tracks.resetSignatures();
-      syncPanels(); render(session.getState());
+      syncPanels(); render(session.getViewState());
       await sources.finishRestore(browsing);
       await analysis.ready();
     },
-    dispose() { sources.markDisposed(); annotations.dispose(); bitstream.dispose(); lifecyle.abort(); },
+    dispose() { sources.markDisposed(); tracks.disposeOffsets(); annotations.dispose(); bitstream.dispose(); lifecyle.abort(); },
   };
 }

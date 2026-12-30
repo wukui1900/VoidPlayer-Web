@@ -107,6 +107,7 @@ await withBrowserFixture({ caseName: 'feedback', engine: name, pageOptions: {vie
  // Fit is unobscured, but the full stage remains available beneath glass at zoom.
  await page.setViewportSize({width:1280,height:520});
  await page.evaluate(()=>window.voidPlayer.setViewport({zoom:1,offsetX:0,offsetY:0}));
+ await page.waitForFunction(()=>innerHeight===520&&Math.abs(document.querySelector('#image-A').getBoundingClientRect().top-document.querySelector('[data-slot=A] .card-heading').getBoundingClientRect().bottom)<=.02,null,{timeout:5000});
  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  const fitted=await page.evaluate(()=>{
    const image=document.querySelector('#image-A').getBoundingClientRect();
@@ -237,8 +238,7 @@ await withBrowserFixture({ caseName: 'feedback', engine: name, pageOptions: {vie
  assert.equal(await page.locator('.track-failure,[id^="failure-"]').count(),0);
  assert.equal(await page.locator('.toast-warning').count(),1);
  await page.locator('.toast-warning .toast-action').click();
- assert.equal(await page.locator('#settings').evaluate(e=>e.open),true);
- assert.equal(await page.locator('#settings-tab-logs').getAttribute('aria-selected'),'true');
+ await page.locator('#settings[open] #settings-tab-logs[aria-selected=true]').waitFor();
  assert.equal(await page.locator('#settings-pane-logs').isVisible(),true);
  await page.locator('#settings-close').click();
  await page.waitForFunction(()=>!document.getElementById('settings').open);

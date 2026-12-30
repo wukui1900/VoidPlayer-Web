@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { installMarkPreviewBackfill } from '../../src/ui/mark-preview-backfill.ts';
+import { createAnnotationRanks } from '../../src/ui/annotation-ranks.ts';
+import { deferred } from '../helpers/deferred.ts';
 import { drawingsValue, drawingStrokeWidth } from '../../shared/review/annotation.ts';
 
 test('annotation workspace geometry is finite and copied before entering the session', () => {
@@ -8,6 +11,12 @@ test('annotation workspace geometry is finite and copied before entering the ses
   source[0].points[0].x = 1;
   assert.equal(result[0].points[0].x, 0);
   assert.equal(result[1].text, '边缘');
+  for (const color of [['#ff0000'], { toString: () => '#ff0000' }, null]) {
+    assert.throws(() => drawingsValue([{ ...source[0], color }]), /画笔样式无效/);
+  }
+  assert.equal(drawingsValue([{ ...source[0], color: '#a1B2c3' }])[0].color, '#a1B2c3');
+  assert.throws(() => drawingsValue([Object.assign([], source[0])]), /画笔内容无效/);
+  assert.throws(() => drawingsValue([{ ...source[0], points: [Object.assign([], { x: 1, y: 2 })] }]), /画笔内容无效/);
   for (const bad of [NaN, Infinity, -10001, 10001, '0']) assert.throws(() => drawingsValue([{ tool: 'pen', points: [{ x: bad, y: 0 }] }]));
   assert.throws(() => drawingsValue([{ tool: 'line', points: [{ x: 0, y: 0 }] }]));
   assert.throws(() => drawingsValue([{ tool: 'text', points: [{ x: 0, y: 0 }], text: ' ' }]));
@@ -59,4 +68,93 @@ test('stroke widths are CSS pixels and legacy widths have a stable fallback', ()
   for (const width of [.001, .01, .1]) assert.equal(drawingStrokeWidth({ ...rect, width }), 4);
   for (const strokeWidth of [2, 4, 8]) assert.equal(drawingStrokeWidth(drawingsValue([{ ...rect, strokeWidth }])[0]), strokeWidth);
   for (const strokeWidth of [0, -1, 65, Infinity, '4']) assert.throws(() => drawingsValue([{ ...rect, strokeWidth }]));
+});
+
+test('empty and playing scenes leave no preview timer, state reads or idle log writes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const state = { playing: false, busy: false, tracks: [{ visible: true, frame: { ptsUs: 0 } }], marks: [] as object[] };
+  const session = { getViewState() { calls++; return state; } };
+  const backfill = installMarkPreviewBackfill(session as never, {} as never, () => false);
+  try {
+    for (let i = 0; i < 20; i++) {
+      state.playing = i % 2 === 0;
+      state.marks = state.playing ? [{}] : [];
+      backfill.schedule(state as never);
+      t.mock.timers.tick(1000);
+    }
+    assert.equal(calls, 0);
+  } finally { backfill.dispose(); }
+});
+
+test('frame labels query only visible frames, deduplicate preview and bound outstanding decoder work', async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'IntersectionObserver', old);
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+  });
+  let notify!: (entries: { target: Element; isIntersecting: boolean }[]) => void;
+  Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: class {
+    constructor(cb: typeof notify) { notify = cb; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } });
+  const calls: number[] = [], gate = deferred<void>();
+  const ranks = createAnnotationRanks({ getAnalysisCapabilities: () => [], async rankAnalysisFrame(_slot, ptsUs) {
+    calls.push(ptsUs);
+    await gate.promise;
+    return { rank: ptsUs, ordinal: ptsUs, total: 5, complete: true, sourceDtsUs: null };
+  } });
+  const labels = [1, 1, 2, 3, 4, 5].map(pts => {
+    const element = { textContent: '', isConnected: true } as unknown as Element;
+    ranks.attach(element, 'A', pts, '1');
+    return element;
+  });
+  notify(labels.slice(0, -1).map(target => ({ target, isIntersecting: true })));
+  assert.deepEqual(calls, [1, 2]);
+  ranks.release({ querySelectorAll: () => [labels[2], labels[3]] } as unknown as Element);
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [1, 2, 4]);
+  assert.deepEqual(labels.map(label => label.textContent), ['· #1', '· #1', '', '', '· #4', '']);
+  ranks.dispose();
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let complete = false, attempts = 0;
+  const retry = createAnnotationRanks({
+    getAnalysisCapabilities: () => [{ slot: 'A', mediaId: 'a', capability: {
+      indexState: complete ? 'complete' : 'building', hasSize: true, hasDts: false, keySource: 'container',
+      pictureType: 'key-only', qp: 'unsupported',
+    } }],
+    async rankAnalysisFrame(_slot, ptsUs) {
+      attempts++;
+      if (ptsUs === 2 && attempts <= 2) return { reason: 'index worker unavailable' };
+      return { rank: complete ? 12 : 7, ordinal: 1, total: 15, complete, sourceDtsUs: null };
+    },
+  });
+  const [preview, strip, failed] = labels;
+  retry.attach(preview, 'A', 1, '2');
+  retry.attach(strip, 'A', 1, '2');
+  retry.attach(failed, 'A', 2, '2');
+  notify([preview, strip, failed].map(target => ({ target, isIntersecting: true })));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([preview.textContent, strip.textContent, failed.textContent], ['· #7~', '· #7~', '· —']);
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(failed.textContent, '· #7~', 'transient failures recover while visible');
+  for (let i = 0; i < 10; i++) retry.refresh();
+  assert.equal(attempts, 3, 'ordinary renders never replay provisional queries');
+  notify([{ target: failed, isIntersecting: false }]);
+  complete = true;
+  retry.refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 4);
+  assert.deepEqual([preview.textContent, strip.textContent, failed.textContent], ['· #12', '· #12', '· #7~']);
+  notify([{ target: failed, isIntersecting: true }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(failed.textContent, '· #12');
+  retry.dispose();
+  t.mock.timers.tick(60000);
+  assert.equal(attempts, 5);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { admitReferenceSource } from '../../src/media/policy/reference-source.ts';
+import { admitReferenceSource, referenceSource, offerVerifiedFrame } from '../../src/media/policy/reference-source.ts';
 import { createVerifiedFrameHandoff } from '../../src/media/decoding/verified-frame-handoff.ts';
 import { rgbaDescription } from '../../shared/media/frame-description.ts';
 import type { DecodedFrame, MediaSource } from '../../src/media/contract.ts';
@@ -50,6 +50,39 @@ function mediaSource(decoder: string, width: number) {
   return { source, disposeCount: () => disposed, frameAtCalls: () => frameAtCalls, frameCloseCalls: () => frameCloseCalls, lastFrame: () => lastFrame };
 }
 
+test('reference rejection closes each member of an owned batch exactly once', async () => {
+  const { source } = mediaSource('ffmpeg-wasm', 2);
+  const closed = [0, 0, 0];
+  source.framesAfter = async () => closed.map((_, i) => ({
+    ...yuvFrame(2), kind: i === 1 ? 'rgba8' : 'yuv', close() { closed[i]++; },
+  }));
+  const checked = referenceSource(source);
+  await assert.rejects(checked.framesAfter(0, 3), /自有色彩/);
+  assert.deepEqual(closed, [1, 1, 1]);
+  checked.dispose();
+});
+
+test('reference views compose over a read-only decoder and forward metadata and observers to the owner', async () => {
+  const { source, disposeCount } = mediaSource('ffmpeg-wasm', 2);
+  let queries = 0, closed = 0, notified = 0;
+  source.requestCachedMetadata = async function() { assert.equal(this, source); queries++; };
+  for (const key of ['frameAt', 'framesAfter', 'framesFrom', 'dispose']) Object.defineProperty(source, key, { writable: false });
+  const checked = referenceSource(source), first = { ...yuvFrame(2), close() { closed++; } };
+  const offered = offerVerifiedFrame(checked, first);
+  assert.notEqual(checked, source);
+  offered.onInfoChange = () => { notified++; };
+  source.onInfoChange?.();
+  assert.equal(notified, 1);
+  await offered.requestCachedMetadata?.();
+  assert.equal(queries, 1);
+  const frame = await offered.frameAt(1);
+  assert.notEqual(frame, first);
+  assert.equal(closed, 1);
+  frame.close();
+  offered.dispose();
+  assert.equal(disposeCount(), 1);
+});
+
 class IdleWorker {
   terminate() {}
 }
@@ -89,6 +122,20 @@ test('verified frame delivery uses the finalized namespace without inventing or 
   assert.equal(closed, 1);
   slot.offer(yuvFrame(2));
   assert.equal(slot.take(0)?.sourcePicture, undefined, 'an unverified frame never gains an inferred AU');
+});
+
+test('a native probe defect releases both sources without silently selecting the software witness', async () => {
+  const original = globalThis.Worker;
+  globalThis.Worker = IdleWorker as unknown as typeof Worker;
+  const native = mediaSource('webcodecs', 2), software = mediaSource('ffmpeg-wasm', 2);
+  const failure = new TypeError('unclassified read failure');
+  native.source.frameAt = async () => { throw failure; };
+  try {
+    await assert.rejects(admitReferenceSource(native.source, async () => software.source, 1), cause => cause === failure);
+    assert.equal(native.disposeCount(), 1);
+    assert.equal(software.disposeCount(), 1);
+    assert.equal(software.frameCloseCalls(), 1);
+  } finally { globalThis.Worker = original; }
 });
 
 test('reference admission reuses a validated software witness when native geometry mismatches', async () => {

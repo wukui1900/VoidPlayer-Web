@@ -1,3 +1,4 @@
+import { referenceVersion } from '../../shared/media/io/media-reference.ts';
 import { apiError } from '../services/api-error.ts';
 import { currentActor } from '../services/identity.ts';
 import type { AnnotationOperation, AnnotationPage, AnnotationRecord } from '../../shared/review/annotation-record.ts';
@@ -12,7 +13,16 @@ export class AnnotationClient {
   }
   spaces(){return this.request<{id:string;name:string;source?:{id:string;version:string;url:string}}[]>('/api/annotations/media');}
   changes(space:string,after=0){return this.request<AnnotationPage>(`/api/annotations/media/${space}?after=${after}`);}
-  mutate(space:string,operation:AnnotationOperation,actor?:string){return this.request<AnnotationRecord>(`/api/annotations/media/${space}`,'POST',parseAnnotationOperation(operation),actor);}
+  async mutate(space: string, operation: AnnotationOperation, actor?: string) {
+    const record = await this.request<AnnotationRecord>(`/api/annotations/media/${space}`, 'POST', parseAnnotationOperation(operation), actor);
+    if (typeof window !== 'undefined') {
+      const media = record.document?.media?.find(item => item.id === record.document.mark?.mediaId);
+      const version = referenceVersion(media?.source?.url);
+      const detail = version && media?.source ? media.source.id + '.' + version : undefined;
+      window.dispatchEvent(new CustomEvent('voidplayer:annotation-committed', { detail }));
+    }
+    return record;
+  }
   events(space:string,after?:number){return this.request<AnnotationEventPage>(`/api/annotations/events/${space}${after===undefined?'':`?after=${after}`}`);}
   read(space:string,id:string){return this.request<AnnotationRecord>(`/api/annotations/media/${space}/${id}`);}
 }

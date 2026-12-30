@@ -17,6 +17,7 @@ await withBrowserFixture({ caseName: 'theme', engine: name, pageOptions: {viewpo
  assert.equal(await theme(),'light');
  assert.equal(await windowColor(), '#f5f5f7');
  await page.locator('#settings-open').click();
+ await page.locator('#settings[open]').waitFor();
  assert.equal(await windowColor(), '#bcbec2', 'the app window matches the light settings backdrop');
  await page.locator('[data-theme-choice=dark]').click();
  assert.equal(await windowColor(), '#0d0d0d', 'the native backdrop follows a theme change while settings are open');
@@ -49,7 +50,7 @@ await withBrowserFixture({ caseName: 'theme', engine: name, pageOptions: {viewpo
  for(const id of ['toggle-inspector','toggle-sources','toggle-subtracks'])await page.locator(`#${id}`).click();
  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });await page.keyboard.press('n');await page.locator('[data-drawing-tool=rect]').click();
  const stage=await page.locator('#drawing-A').boundingBox();await page.mouse.move(stage.x+stage.width*.2,stage.y+stage.height*.2);await page.mouse.down();await page.mouse.move(stage.x+stage.width*.5,stage.y+stage.height*.55,{steps:5});await page.mouse.up();
- await page.waitForTimeout(220);await page.locator('#mark-close').click();await page.locator('#toggle-marks').click();
+ await settleAppearance();await page.locator('#mark-close').click();await page.locator('#toggle-marks').click();
  const evidence=()=>page.evaluate(()=>({state:window.voidPlayer.getState(),pixels:window.voidPlayer.captureFrame('A').toDataURL(),shape:document.querySelector('.mark-symbol').dataset.markShape,stage:document.querySelector('#stage-A').getBoundingClientRect().toJSON()}));
  const before=await evidence();
  checkpoint('theme-invariance-baseline', { state: before.state, shape: before.shape, stage: before.stage });
@@ -87,7 +88,7 @@ await withBrowserFixture({ caseName: 'theme', engine: name, pageOptions: {viewpo
   probe.remove();return results;
  });assert.ok(contrast.every(c=>c.ratio>=4.5),JSON.stringify(contrast));
  const screenshots=async mode=>{
-  await choose(mode);await page.mouse.move(1260,890);await page.waitForTimeout(250);
+  await choose(mode);await page.mouse.move(1260,890);await settleAppearance();
   await page.screenshot({path:artifact(`voidplayer-theme-${mode}-${name}.png`)});
  };
  await screenshots('light');await screenshots('dark');

@@ -13,7 +13,7 @@
 首帧、播放、seek、截图由 `presenter.ts` 选择同一色彩管线。解码器只交付资源，不画 canvas。
 应用保留“默认色彩”和“浏览器色彩”（软件回退近似匹配）两个选项，未保存偏好时默认浏览器色彩。转换归属与 SDR/HDR 显示目标独立设置，UI/Agent 共用 session 事务。默认色彩支持标签明确的高位深 PQ/HLG 平面；支持的 WebGPU/HDR 环境可使用浮点扩展输出，其余环境明确使用 SDR 预览。请求目标与每轨实际输出分开报告，不承诺物理亮度校准或跨设备逐像素一致。
 
-视频上屏只使用 WebGPU，不再提供 WebGL 或 Canvas 2D 视频呈现后端。启动在开放载入与工作区恢复入口前等待 WebGPU 初始化；无 API、adapter、device 或画布上下文时明确提示视频显示不可用，不能把隐藏源画布或旧截图当作成功上屏。`colorPipeline=legacy` 已移除，带此参数启动会明确拒绝；其他诊断 profile 与统一平面入口保留。
+视频上屏只使用 WebGPU，不再提供 WebGL 或 Canvas 2D 视频呈现后端。首屏与 WebGPU 并行初始化，设置与日志可先操作。浏览器缺少 WebGPU API 时，启动仍提示显示不可用。空会话可保存下次启动使用的解码和色彩偏好，这不会启用视频显示。会话在打开片源或恢复轨道前可取消地等待初始化，系统文件打开可预解码首帧，等待完成后才交给会话呈现；无 API、adapter、device 或画布上下文时明确提示视频显示不可用，不能把隐藏源画布或旧截图当作成功上屏。`colorPipeline=legacy` 已移除，带此参数启动会明确拒绝；其他诊断 profile 与统一平面入口保留。
 
 每轨使用视口尺寸 × DPR 的 WebGPU 画布，原源 canvas 永远隐藏，仅按需捕获物化。呈现器保留一个独立帧资源：原生 sample clone，像素帧优先 retain，未知所有权才复制，计入会话 frames 预算；替换、清空和释放时显式关闭归还。播放不逐帧读回 GPU，也不更新隐藏 RGB canvas。
 
@@ -105,7 +105,7 @@ WebSR 实拍 S 2× 的上游版本及权重 SHA-256 见 [WebSR 锁定记录](../
 
 截图按需由同一 shader 生成源尺寸、包含旋转的 SDR 图像，再物化为 2D canvas。原生 HDR 截图由浏览器转换为 sRGB，不能当作 HDR 导出。捕获不会改变当前视口或实际显示目标。缩略图使用独立帧与小尺寸 2D/OffscreenCanvas，不依赖播放画布。图表、网格、分析覆盖层及品牌动画继续使用 2D；矢量标注继续使用 SVG。
 
-缩小对邻近四个源 RGB 像素做双线性插值，放大取最近源像素；旋转和采样在最终视口尺寸执行。RGBA/原生 RGB 着色器保留 alpha，并输出预乘 alpha 供画布合成；画面外透明。YUV 色度重建与视口滤波是独立步骤，颜色数学不随视口大小改变。
+缩小对邻近四个源 RGB 像素做双线性插值，放大取最近源像素。上屏和视口抓图都按画面矩形的实际设备像素宽度选择滤波，排除画布留白。90° 和 270° 时以旋转前的源高度为比较基准，增强输出使用增强纹理自身的尺寸。RGBA/原生 RGB 着色器保留 alpha，并输出预乘 alpha 供画布合成，画面外透明。YUV 色度重建与视口滤波是独立步骤，颜色数学不随视口大小改变。
 
 ## SDR 数学与默认值
 
@@ -130,11 +130,21 @@ Cb/Cr=(code−128×scale)/(224×scale)；full Y=code/max，Cb/Cr=(code−128×sc
 色度在 range/matrix 转换之前按实际资源的 AVChromaLocation 做双线性重建，单个高位深码值先完整读取，再插值，不对拆开的高低字节插值。支持 left/center/top-left/top/bottom-left/bottom；未给出位置时明确采用 center，不能从浏览器品牌推断。边界钳制到有效平面，忽略行尾 padding。WebGPU 与 CPU 参考/缩略图使用相同坐标规则；亮度和最终放大仍取最近源像素。位置依据 [FFmpeg AVChromaLocation](https://ffmpeg.org/doxygen/7.1/pixdesc_8h.html)。浏览器导入可能采用不同位置或滤波，因此托管路径仍可能不同。
 CPU 测试固定黑白端点、独立饱和色向量；GPU 与 CPU 误差预算为每通道最多 1 个 8-bit 码值。
 
+GPU 从打包缓冲读取码值时屏蔽位深之外的填充位。16 位存储只在跨越两个 32 位字时多读一个字。缩小时，相邻四个亮度像素的每个色度分量共用至多 3×3 个采样点，色度重建后仍分别转换四个 RGB 像素，再在 RGB 域双线性插值。没有改变裁剪、色度位置或 HDR 变换顺序。
+
+同一条呈现管线中的平面缓冲与复制纹理可复用绑定，替换资源或设备后失效。浏览器导入的外部纹理按帧获取。新帧的旋转和该帧一起提交，独立改变视口或通道仍能重绘暂停帧。按需抓图仍绘制全部源像素，解除临时 GPU 上下文绑定前只读取一个像素同步。浏览器回归还要检查上下文解除后连续两帧右下角的颜色。
+
+## 会话与显示设置
+
+每个 `ReviewSession` 持有独立的 `SessionConfiguration`。启动时读取一次用户偏好，系统文件打开与主界面共用这份初值。打开片源前固定解码条件，切换模式前复制并冻结参数，失败后仅恢复该会话的旧值。审阅导出也读取该会话的快照。已保存的偏好只影响后续启动。
+
+页面通过组合入口把同一份配置传给 WebGPU 呈现器。一次重建的所有画布使用一致的显示目标和 HDR 预览参数，设备恢复沿用该页配置。共享层的色彩函数接受显式策略，独立缩略图继续使用固定的默认 SDR 配方。当前页面仍只有一组呈现画布。
+
 ## YUV 通道隔离查看（诊断视图，非色彩转换）
 
 顶栏“像素尺寸模式”右侧的 YUV 通道下拉栏在 `rgb` / `y` / `u` / `v` 之间切换，
 状态保存在 viewport 快照（`Viewport.channel`，工作区/ Agent `setViewport` 共用），
-上屏层经 `presentation-channel.ts` 全局读取，切换的是同一帧的显示方式，
+上屏层从绑定的会话设置实时读取通道，切换的是同一帧的显示方式，
 不改源标签（`sourceColor`）、资源描述（`FrameDescription.color`）或 resolved plan，
 不按片源堆叠修正。
 
@@ -250,6 +260,13 @@ chroma cell exactly, including boundary cells, with no numeric tolerance.
 Different coded allocations may therefore pass when only their padding differs.
 PTS, crop, packing validity, bit depth, siting and resolved color checks remain
 mandatory. This does not certify arbitrary differences in decoded edge pixels.
+
+For packet-fed media the temporary software witness uses the bundled
+single-thread core on the same index and reader. Explicit core overrides are
+preserved. The selected playback decoder keeps its own thread budget. Once
+all checks pass, the source owns the verified native planes until the first
+read at time zero, a different seek, a mode change, or disposal. The first
+read transfers ownership exactly once, using the finalized source version.
 
 ### Packet-fed container metadata
 

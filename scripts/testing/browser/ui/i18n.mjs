@@ -1,3 +1,4 @@
+import { waitForAsyncCondition } from '../../browser-contracts.mjs';
 import assert from 'node:assert/strict';
 import {writeFile,mkdir,copyFile,readFile,utimes} from 'node:fs/promises';
 import path from 'node:path';
@@ -16,7 +17,7 @@ await withBrowserFixture({caseName:'i18n',engine,pageOptions:{viewport:{width:12
  await page.evaluate(async()=>{const tools=window.voidPlayer.tools;const lib=await tools.find(t=>t.name==='list_library').execute({});const item=lib.entries.find(e=>e.name==='h264_9s_1920x1080.mp4');if(!item)throw new Error('Missing required sample');await tools.find(t=>t.name==='load_library_item').execute({slot:'A',id:item.id});});
  await page.locator('#toggle-inspector').click();await page.locator('#toggle-subtracks').click();
  await page.evaluate(()=>window.voidPlayer.addMark({slot:'A',text:'用户内容 User text {braces}'}));
- await page.waitForTimeout(100);
+ await page.locator('.mark-entry').first().waitFor({state:'attached'});
  await page.evaluate(()=>{
    window.__canvas=document.querySelector('#canvas-A');window.__offset=document.querySelector('.track-offset.offset-input');window.__inspector=document.querySelector('#track-selector .track-choice');window.__mark=document.querySelector('.mark-entry');
    window.__session=JSON.stringify(window.voidPlayer.getState().tracks.map(t=>[t.slot,t.id,t.sourceGen,t.offsetUs,t.name]));
@@ -24,6 +25,7 @@ await withBrowserFixture({caseName:'i18n',engine,pageOptions:{viewport:{width:12
    window.__offset.focus();window.__offset.value='未提交 123.456 ms';window.__offset.setSelectionRange(3,6);
  });
  await switchLanguage('en');
+ assert.equal(await page.locator('#stage-A').getByRole('img', {name:'Video A decoded frame'}).count(), 1);
  assert.match(await page.locator('#inspector-panel').getAttribute('aria-label'),/Track/);
  assert.match(await page.locator('#track-properties').innerText(),/Codec|Dimensions/);
  assert.match(await page.locator('#track-properties dd[data-tooltip]').first().getAttribute('data-tooltip'),/format|metadata|bitstream|container/i);
@@ -142,7 +144,7 @@ await withBrowserFixture({caseName:'i18n',engine,pageOptions:{viewport:{width:12
  await page.locator('#settings-close').click();
  // Commit no editable values: close settings restores focus without changing user data.
  await page.evaluate(()=>{window.__offset.blur();window.__offset.value='0 ms';});
- await page.evaluate(()=>window.voidPlayer.seek(0));await page.evaluate(()=>window.voidPlayer.play());await page.waitForTimeout(250);
+ await page.evaluate(()=>window.voidPlayer.seek(0));await page.evaluate(()=>window.voidPlayer.play());await page.waitForFunction(() => window.voidPlayer.getState().positionUs > 0);
  const before=await page.evaluate(async()=>({state:window.voidPlayer.getState(),workers:window.__workers,logs:(await window.voidPlayer.getLogs({limit:1000})).lastSeq}));
  const start=performance.now();await switchLanguage('zh-CN');await switchLanguage('en');const switchMs=performance.now()-start;
  const after=await page.evaluate(async sinceSeq=>({state:window.voidPlayer.getState(),workers:window.__workers,logs:(await window.voidPlayer.getLogs({sinceSeq,limit:1000})).events}),before.logs);
@@ -161,7 +163,10 @@ await withBrowserFixture({caseName:'i18n',engine,pageOptions:{viewport:{width:12
  await delayed.route('**/assets/en-*.js',route=>{release=()=>route.continue();started();});
  await delayed.goto(url);await delayed.waitForFunction(()=>window.voidPlayer);
  await delayed.locator('#settings-open').click();await delayed.locator('#language-choice').click();await delayed.locator('#language-choice-menu [data-value=en]').click();await requested;
- await delayed.locator('#language-choice').click();await delayed.locator('#language-choice-menu [data-value="zh-CN"]').click();await release();await delayed.waitForTimeout(150);
+ await delayed.locator('#language-choice').click();await delayed.locator('#language-choice-menu [data-value="zh-CN"]').click();
+ const response = delayed.waitForResponse('**/assets/en-*.js');
+ await release(); await (await response).finished();
+ await delayed.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
  assert.equal(await delayed.locator('html').getAttribute('lang'),'zh-CN');assert.equal(await delayed.evaluate(()=>localStorage.getItem('voidplayer.language')),'zh-CN');await delayedContext.close();
  for(const [browserLocale,stored,expected] of [['zh-TW',null,'zh-CN'],['en-US',null,'en'],['ja-JP',null,'en'],['en-US','zh-CN','zh-CN'],['zh-CN','invalid','zh-CN']]){
   const systemContext=await newContext({locale:browserLocale});if(stored)await systemContext.addInitScript(value=>localStorage.setItem('voidplayer.language',value),stored);
@@ -207,7 +212,7 @@ await withBrowserFixture({caseName:'i18n-dialogs',engine,pageOptions:{viewport:{
  await switchLanguage('en');assert.equal(await folder.locator('.source-meta').count(),0);assert.equal(await folder.getAttribute('aria-label'),'Open folder: 用户目录');
  assert.equal(await folder.evaluate(e=>e===window.__folder&&document.activeElement===e),true);
  await switchLanguage('zh-CN');assert.equal(await folder.getAttribute('aria-label'),'打开目录：用户目录');assert.equal(await folder.evaluate(e=>e===window.__folder&&document.activeElement===e),true);
- await page.waitForFunction(async()=>{const library=await window.voidPlayer.tools.find(t=>t.name==='list_library').execute({});return library.entries.find(e=>e.name==='sample.mp4')?.state==='ready';});
+ await waitForAsyncCondition(page, async()=>{const library=await window.voidPlayer.tools.find(t=>t.name==='list_library').execute({});return library.entries.find(e=>e.name==='sample.mp4')?.state==='ready';});
  const library=await page.evaluate(()=>window.voidPlayer.tools.find(t=>t.name==='list_library').execute({}));
  const sample=library.entries.find(e=>e.name==='sample.mp4');const stalled=[];
  await page.route(`**/api/media/${sample.id}/content?*`,route=>stalled.push(route));
@@ -218,7 +223,8 @@ await withBrowserFixture({caseName:'i18n-dialogs',engine,pageOptions:{viewport:{
  const cancel=page.locator('#source-activity-cancel');await cancel.waitFor();
  await page.waitForFunction(()=>document.querySelector('#source-list .source-file[aria-busy="true"]'));
  await cancel.evaluate(e=>{e.focus();window.__cancel=e;});await switchLanguage('en');
- assert.equal(await sampleRow.getAttribute('aria-label'),'Loading: sample.mp4');
+ assert.equal(await sampleRow.getAttribute('aria-label'),'sample.mp4');
+ assert.equal(await sampleRow.getByRole('button').getAttribute('aria-label'),'Loading: sample.mp4');
  assert.equal(await cancel.evaluate(e=>e===window.__cancel&&e===document.activeElement),true);
  assert.equal(await page.locator('#source-activity-details').isVisible(),true,'loading details expose the shared cancel action');
  // Stalled byte IO does not freeze a particular milestone. Check the live

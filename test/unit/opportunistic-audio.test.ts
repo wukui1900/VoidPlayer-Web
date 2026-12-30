@@ -7,7 +7,6 @@ import type { FlvIndex } from '../../shared/media/containers/flv-demux.ts';
 import type { MediaSource } from '../../src/media/contract.ts';
 import type { CachedAudioBatch } from '../../shared/media/audio-types.ts';
 import { CachedContainerAudio } from '../../src/media/audio/cached-container-audio.ts';
-import { ObservedBytes } from '../../src/media/indexing/observed-bytes.ts';
 import { TsCachedAudio } from '../../src/media/audio/ts-cached-audio.ts';
 import { Mp4CachedMetadata } from '../../src/media/indexing/mp4-cached-metadata.ts';
 import { Output, Mp4OutputFormat, BufferTarget, EncodedAudioPacketSource, EncodedPacket } from 'mediabunny';
@@ -94,18 +93,11 @@ test('container metadata cache misses are bounded and never obtain a file or URL
   audio.dispose();
 });
 
-test('local observation only exposes consumed bytes, combines adjacent reads and releases enabled retention', () => {
-  const cache = new ObservedBytes();
-  assert.equal(cache.peek(0, 4), undefined);
-  cache.add(0, Uint8Array.of(1, 2)); cache.add(2, Uint8Array.of(3, 4));
-  assert.deepEqual(cache.peek(0, 4), Uint8Array.of(1, 2, 3, 4));
-  assert.equal(cache.peek(0, 5), undefined);
-  cache.setEnabled(true); cache.add(200000, new Uint8Array(256 * 1024).fill(5));
-  for (let n = 0; n < 5; n++) cache.add(500000 + n * 256 * 1024, new Uint8Array(256 * 1024).fill(7));
-  assert.deepEqual(cache.peek(200000, 2), Uint8Array.of(5, 5));
-  cache.setEnabled(false); assert.equal(cache.peek(200000, 2), undefined);
-  assert.deepEqual(cache.peek(500000 + 4 * 256 * 1024, 2), Uint8Array.of(7, 7), 'muted video cache still contains recent consumed bytes');
-  assert.equal(cache.peek(-1, 1), undefined); assert.equal(cache.peek(0, 65537), undefined);
+test('the pinned container demuxers have no compatible cache-only audio parser', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const lock = JSON.parse(await readFile(new URL('../../scripts/release-core.json', import.meta.url), 'utf8'));
+  assert.deepEqual([...lock.demuxers].sort(), ['avi', 'mpegps', 'mpegvideo'],
+    'review audio and track metadata capabilities before accepting any new FFmpeg demuxer');
 });
 
 test('MP4 retains already consumed moov metadata after video block eviction, without retaining mdat', () => {
@@ -139,6 +131,32 @@ test('TS reuses cached PAT/PMT and original PES time; missing windows remain sil
   const audio = new TsCachedAudio(async (offset, length) => { reads++; return available ? bytes.subarray(offset, offset + length) : undefined; },
     async () => [{ offset: 0, length: bytes.length }]);
   const result = await audio.read(2000000);
+  const windows = Array.from({ length: 512 }, (_, i) => ({ offset: i * 65536, length: 65536, playback: i === 406 }));
+  const requests: number[] = [];
+  let observedPts: number | undefined, active = 0, peak = 0;
+  const distant = new TsCachedAudio(async (offset, length) => {
+    requests.push(offset);
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    assert.ok(length <= 65536);
+    if (offset === 0) return Buffer.concat([pat, pmt, tsPacket(8191, [])]);
+    if (offset === windows[407].offset) return Buffer.concat([tsPacket(8191, []), tsPacket(257, pes(2000000)), tsPacket(257, pes(2100000), 1)]);
+  }, async pts => { observedPts = pts; return windows; });
+  assert.deepEqual((await distant.read(2000000)).packets.map(p => p.ptsUs), [2000000, 2100000]);
+  assert.equal(observedPts, 2000000);
+  assert.ok(peak <= 4, 'shared cache RPC reserves capacity for other readers');
+  assert.ok(requests.length <= 8 && new Set(requests).size === requests.length);
+  assert.ok(requests.includes(0) && requests.includes(windows[406].offset));
+  peak = 0;
+  const dedicated = new TsCachedAudio(async () => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return undefined;
+  }, async () => windows, 8);
+  await dedicated.read(2000000);
+  assert.equal(peak, 8, 'a dedicated MessagePort can probe the same windows in one batch');
   assert.equal(result.config?.sampleRate, 48000); assert.equal(result.config?.numberOfChannels, 2);
   assert.deepEqual(result.packets.map(p => p.ptsUs), [2000000, 2100000]);
   assert.deepEqual(result.packets[0].data, Uint8Array.of(11, 22, 33)); assert.ok(reads <= 8);
@@ -462,6 +480,7 @@ test('audio playback behavior preference and AudioAutoEnabler cover remember, of
     assert.equal(enabler.reconcile({
       audioSlot: null,
       tracks: [
+        { slot: 'C' },
         { slot: 'A', opportunisticAudio: 'cached-container', trackMetadata: { audio: { presence: 'absent' } } },
         { slot: 'B', opportunisticAudio: 'cached-container', trackMetadata: { audio: { presence: 'present' } } },
       ],

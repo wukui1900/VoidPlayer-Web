@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { IncomingMessage as Http1Request, ServerResponse as Http1Response } from 'node:http';
+import { Socket } from 'node:net';
 import { connect, constants } from 'node:http2';
 import type { ClientHttp2Session, IncomingHttpHeaders, OutgoingHttpHeaders } from 'node:http2';
 import { mkdtemp, mkdir, writeFile, rm, utimes } from 'node:fs/promises';
@@ -100,6 +102,7 @@ test('HTTP/2 through the production gateway supports identity writes, Range/HEAD
     assert.equal((await write(`http://${host}`)).status, 403);
     assert.equal((await write('https://other.test')).status, 403);
     assert.equal((await get('/api/health', { host: 'localhost' })).status, 400, 'Host cannot override a conflicting :authority');
+    assert.equal((await get('/api/health', { ':authority': 'unconfigured.test' })).status, 403);
     const listing = await service.library.list(), media = '/api/media/' + listing.entries[0].id + '/content?v=' + listing.entries[0].version;
     const range = await get(media, { range: 'bytes=2-5' });
     assert.equal(range.status, 206);
@@ -161,12 +164,32 @@ test('HTTP/2 retains the gateway peer instead of trusting loopback or forwarded 
   try {
     client = connect(`https://${address}:${(front.address() as { port: number }).port}`, { ca: tls.ca, servername: 'localhost' });
     const value = await read(client, '/', { ':authority': 'localhost', 'x-forwarded-for': '127.0.0.1', forwarded: 'for=127.0.0.1' });
-    assert.deepEqual(value.json(), { peer: address, ip: address, authority: 'localhost', local: address === '127.0.0.1' });
+    const expected = { peer: address, ip: address, authority: 'localhost', local: address === '127.0.0.1' };
+    assert.deepEqual(value.json(), expected);
+    // Model upstream close removing the port mapping before dispatch of a
+    // second stream. The HTTP/2 session itself still has a verified peer.
+    const mappings: Map<string, unknown> = Reflect.get(gateway, 'peers');
+    assert.equal(mappings.size, 1);
+    mappings.clear();
+    assert.deepEqual((await read(client, '/draining', { ':authority': 'localhost' })).json(), expected);
   } finally {
     client?.destroy();
     front.closeAllConnections(); backend.closeAllConnections();
     await Promise.all([front, backend].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('disconnects during asset or Range open do not write headers or start a pipeline on a closed response', async () => {
+  for (const range of [undefined, 'bytes=0-23']) {
+    const req = new Http1Request(new Socket()), res = new Http1Response(req);
+    if (range) req.headers.range = range;
+    try {
+      const serving = serveFile(req, res, import.meta.filename);
+      res.destroy();
+      await serving;
+      assert.equal(res.headersSent, false);
+    } finally { req.destroy(); }
   }
 });
 

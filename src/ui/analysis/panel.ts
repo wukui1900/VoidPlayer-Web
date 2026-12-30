@@ -1,4 +1,7 @@
 import { ViewportInterrupted } from '../../../shared/analysis/bitstream/failure.ts';
+import { elementsWithin } from '../require-element.ts';
+import { diagnosticMessage } from '../diagnostic-message.ts';
+import { chartData } from './chart-data.ts';
 import { diagramTime } from '../../../shared/analysis/bitstream/diagrams.ts';
 import { icon } from '../icons.ts';
 import { analysisRetryButton } from './retry.ts';
@@ -118,7 +121,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     </div>
     <output class="sr-only" aria-live="polite"></output>`);
 
-  const $ = <T extends Element = HTMLElement>(sel: string) => section.querySelector(sel) as unknown as T;
+  const $ = elementsWithin(section);
   let diagrams = new Set<AnalysisDiagram>(selectedAnalysisDiagrams(prefs));
   let diagramSolo: { target: AnalysisDiagram; previous: Set<AnalysisDiagram> } | undefined;
   const overviewVisible = () => diagrams.has('bitrate') || diagrams.has('size');
@@ -184,6 +187,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   let sharedPointerY: number | null = null;
   let sharedOrigin: 'overview' | 'surface' | 'deep' = 'overview';
   let cancelQueuedHover: (() => void) | undefined;
+  let minimumDirty = true;
   function syncChartMinimum() {
     // A chart's minimum fills the panel's usable area at the resize lower bound.
     // Keep this independent of the current height so enlarging the panel can fit more charts.
@@ -199,18 +203,32 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       if (charts.style.getPropertyValue(name) !== value) charts.style.setProperty(name, value);
     }
   }
-  let deepRaf = 0;
+  const snapshots = chartData(session);
+  let deepRaf = 0, streamTimer = 0, lastDeepDraw = -Infinity, streamSignature = '';
+  function refreshStreamCharts() {
+    streamTimer = 0;
+    if (signal.aborted || !open) return;
+    renderSharedAxis();
+    if (prefs.showSize || prefs.showBitrate && loadMetrics.has('qp')) requestRender();
+    else refreshDeep();
+  }
   function refreshDeep(immediate = false) {
-    if (open && !immediate) {
-      // Coalesce stream batches and playback updates, while preparing every
+    if (!open || signal.aborted) return;
+    if (!immediate) {
+      // Coalesce stream batches and layout changes, while preparing every
       // sibling chart together in the animation frame before it is painted.
       if (!deepRaf) deepRaf = requestAnimationFrame(() => { deepRaf = 0; refreshDeep(true); });
       return;
     }
     if (deepRaf) cancelAnimationFrame(deepRaf);
     deepRaf = 0;
-    if (open) {
+    lastDeepDraw = performance.now();
+    // The overview also needs a full-height row even without any deep charts.
+    if (minimumDirty) {
       syncChartMinimum();
+      minimumDirty = false;
+    }
+    if (deepPanels.size) {
       const primary = selectedTracks()[0]?.slot;
       for (const { mode, slot, panel } of deepPanels.values()) panel.refresh(mode, slot, primary === slot);
       for (const { panel } of deepPanels.values()) panel.prepareLayout();
@@ -302,7 +320,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
         const abort = new AbortController(), slot = track.slot;
         const panel = installBitstreamDiagrams(host, session, act, abort.signal, {
           axis: () => prefs.axis, range: () => viewRange(), domain: () => domainBounds(), containerColumn: () => containerColumn(), set: (start, end) => setView(start, end),
-        }, { filter: filters.get(slot)!, filterChanged: () => { clearSharedHover(); refreshDeep(); }, hover: hoverDeep,
+        }, { charts: snapshots, filter: filters.get(slot)!, filterChanged: () => { clearSharedHover(); refreshDeep(); }, hover: hoverDeep,
           pinned: () => inspection.state.pinned != null, layoutChanged: syncNaluMinimum, rendered: positionIndividualCards,
           inspection: () => inspectionUi(slot), slotColor: () => slotColors.get(slot) ?? '#888', avoid: rangeEditorBounds,
           inspectOverlay: hooks.inspectQualityOverlay });
@@ -341,6 +359,12 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     sharedAxisHost.hidden = diagrams.size === 0;
     rangeNavigation.hidden = sharedAxisHost.hidden;
     if (sharedAxisHost.hidden) closeRangeEditor();
+    if (open) {
+      // Measure the final header/axis chrome before painting the first chart row.
+      syncHeadStack();
+      syncChartMinimum();
+      minimumDirty = false;
+    }
     overviewHost.style.setProperty('--overview-weight', String(Math.max(1, overviewRows)));
     overviewHost.style.setProperty('--overview-min-height', `calc(max(36px, var(--analysis-view-min-height)) * ${Math.max(1, overviewRows)} + ${prefs.showBitrate ? 25 : 0}px)`);
     none.hidden = diagrams.size > 0; noneCopy.textContent = t(msg('analysis.chooseCharts', '选择要显示的图表'));
@@ -665,9 +689,13 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   }
 
   const retryButtons = new Map<Slot, ReturnType<typeof analysisRetryButton>>();
-  function refreshStream() {
+  function refreshStream(sessionUpdate = false) {
+    let streaming = false;
+    let signature = String(session.bitstreamChartRevision);
     for (const chip of tracksEl.querySelectorAll<HTMLElement>('.analysis-track-control')) {
       const slot = chip.dataset.slot as Slot, ui = inspectionUi(slot);
+      streaming ||= ui.pending;
+      signature += '/' + slot + '/' + ui.state + '/' + ui.percent;
       chip.dataset.state = ui.state;
       let retry = retryButtons.get(slot);
       if (!retry) { retry = analysisRetryButton(slot, () => act(() => session.requestBitstreamStream(slot, undefined, visibleAnalysisWindow(slot), 'explicit', 'summary'), 'ui.retry-analysis', { slot })); retry.button.id = `analysis-retry-${slot}`; retryButtons.set(slot, retry); }
@@ -693,9 +721,16 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       const playing = String(!paused);
       if (action.dataset.playing !== playing) { action.dataset.playing = playing; animatePlaybackIcon(action, !paused); }
     }
-    refreshDeep(); queueAutomaticStreams();
-    if (open) renderSharedAxis();
-    if (open && (prefs.showSize || prefs.showBitrate && loadMetrics.has('qp'))) requestRender();
+    queueAutomaticStreams();
+    if (!open || (sessionUpdate && signature === streamSignature)) return;
+    streamSignature = signature;
+    const wait = streaming && sessionUpdate ? 125 - (performance.now() - lastDeepDraw) : 0;
+    if (wait > 0) {
+      if (!streamTimer) streamTimer = window.setTimeout(refreshStreamCharts, wait);
+    } else {
+      clearTimeout(streamTimer);
+      refreshStreamCharts();
+    }
   }
 
   // ---- 工具条：静态控件一次装配，动态部分（轨道、菜单标签）按需刷新 ----
@@ -832,7 +867,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     if (!domain) return null;
     const start = Math.max(domain.start, range.start), end = Math.min(domain.end, range.end);
     if (end <= start) return null;
-    return session.queryBitstreamChart(slot, start, end, Math.max(32, Math.min(4096, plotWidthCss())), prefs.axis);
+    return snapshots.read(slot, range.start, range.end, plotWidthCss(), prefs.axis);
   }
   function qpAt(slot: Slot,time: number): number|null {
     const data=qpChart(slot); if(!data)return null;
@@ -894,7 +929,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       })];
       if (cap?.hasSize === false) return [t(msg("analysis.trackUnsupported", "轨道 {slot}：当前片源路径暂不支持码流分析"), { slot: track.slot })];
       const error = queryErrors.get(track.slot);
-      if (error !== undefined) return [t(msg("analysis.queryFailed", "轨道 {slot} 查询失败：{error}"), { slot: track.slot, error })];
+      if (error !== undefined) return [t(msg("analysis.queryFailed", "轨道 {slot} 查询失败：{error}"), { slot: track.slot, error: diagnosticMessage(error) })];
       const untimed = results.get(track.slot)?.untimed;
       return untimed?.sampleCount ? [t(msg("analysis.untimedPackets", "轨道 {slot}：{count} 个包缺少时间戳（{bytes} 字节），无法计入时间轴码率"), { slot: track.slot, count: untimed.sampleCount, bytes: untimed.totalBytes })] : [];
     }).join('\n');
@@ -1143,7 +1178,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     if (target === canvas) return;
     if (target.closest('.bitstream-diagram-plot canvas')) { gestures.cancelHover(); return; }
     const button = target.closest<HTMLElement>('button, [role="button"]');
-    if (button?.innerText.trim() || target.closest('input, select, textarea, [contenteditable="true"]')) {
+    if (button?.textContent?.trim() || target.closest('input, select, textarea, [contenteditable="true"]')) {
       gestures.cancelHover();
       if (sharedHover) clearSharedHover();
       return;
@@ -1156,6 +1191,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   function setOpen(next: boolean) {
     if (open === next) return;
     open = next;
+    minimumDirty = true;
     queueAutomaticStreams();
     render();
     if (open) { refreshTools(); scheduleQuery(true); }
@@ -1213,7 +1249,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
 
   const onSession = () => {
     if (signal.aborted) return;
-    const state = session.getState();
+    const state = session.getViewState();
     positionUs = state.positionUs;
     durationUs = state.durationUs;
     status.syncFrames(state.tracks);
@@ -1238,6 +1274,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       }
     }
     if (sig !== trackSig) {
+      snapshots.clear();
       trackSig = sig;
       for (const previous of tracks) {
         const current = entries.find(t => t.slot === previous.slot);
@@ -1285,15 +1322,17 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       }
       positionPlayhead();
       updateStatus();
-      refreshStream();
+      refreshStream(true);
     }
     queueAutomaticStreams();
   };
 
   const onProgress = (pos: number) => {
     positionUs = pos;
-    refreshDeep();
-    if (open) { positionPlayhead(); if (follow) requestLocate(true); }
+    if (!open) return;
+    positionPlayhead();
+    for (const { panel } of deepPanels.values()) panel.positionAnchor();
+    if (follow) requestLocate(true);
   };
 
   const offSession = session.subscribe(onSession);
@@ -1301,6 +1340,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
 
   let resizeRaf = 0;
   const resizer_obs = new ResizeObserver(() => {
+    minimumDirty = true;
     if (!open || resizeRaf) return;
     // Notices and the empty/chart transition change the observed body height.
     // Apply layout writes next frame, outside ResizeObserver delivery.
@@ -1315,6 +1355,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   resizer_obs.observe(plot);
   resizer_obs.observe(charts);
   resizer_obs.observe(section);
+  resizer_obs.observe(sharedAxisHost);
   resizer_obs.observe($<HTMLElement>('.analysis-head'));
   // 换行检测：状态区是否被挤到工具条下一行（直接比几何位置，不猜阈值）。
   // 同行靠右（margin-left:auto），换行独占一行时左对齐。margin 翻转不改变
@@ -1376,6 +1417,8 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     if (viewRaf) cancelAnimationFrame(viewRaf);
     if (resizeRaf) cancelAnimationFrame(resizeRaf);
     offSession();
+    clearTimeout(streamTimer);
+    snapshots.clear();
     offProgress();
     stopLanguage();
     resizer_obs.disconnect();

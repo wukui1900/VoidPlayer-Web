@@ -1,3 +1,7 @@
+import { installAdminObservationLifecycle, drainAdminObservations } from './testing/admin-observation-lifecycle.mjs';
+import { settleAppearance } from './testing/browser-contracts.mjs';
+import { withinBrowserPhase } from './browser-failure-evidence.mjs';
+import { browserArtifact } from './testing/browser-fixture.mjs';
 import { chooseTestGuest } from './test-identity.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, copyFile, rm, utimes } from 'node:fs/promises';
@@ -114,7 +118,7 @@ try {
   const choiceBox=await viewChoice.boundingBox(), addressBox=await addressSurface.boundingBox(), densityBox=await embedded.locator('#library-compact').boundingBox();
   assert.equal(Math.round(densityBox.x-addressBox.x-addressBox.width),4,'compact density follows the address with a four-pixel gap');
   assert.equal(Math.round(choiceBox.x-densityBox.x-densityBox.width),4,'the view chooser follows compact density with a four-pixel gap');
-  await embedded.locator('#source-tools').screenshot({path:`/tmp/voidplayer-admin-view-control-${browserName}.png`});
+  await embedded.locator('#source-tools').screenshot({path:browserArtifact(`voidplayer-admin-view-control-${browserName}.png`)});
   const chooseView = async value => {
     await managed.locator('#admin-library-view').click();
     await managed.locator(`#admin-library-view-menu [data-value=${value}]`).click();
@@ -132,6 +136,14 @@ try {
   await goLibrary('library:local/z-branch/leaf');
   await active.locator('.library-column[data-directory="z-branch/leaf"] .source-file').waitFor();
   await active.locator('.library-column[data-root=local][data-directory=""] .library-column-path').waitFor();
+  const count = active.locator('.library-column[data-directory="z-branch/leaf"] .source-annotation-count');
+  await count.scrollIntoViewIfNeeded();
+  await count.waitFor({ state: 'visible' });
+  assert.equal(await count.textContent(), '0');
+  assert.ok(await count.evaluate(node => {
+    const box = node.getBoundingClientRect(), size = node.previousElementSibling.getBoundingClientRect();
+    return box.left >= size.right && box.right <= node.closest('.source-info').getBoundingClientRect().right + 1;
+  }), 'annotation total fits next to the file size in a detailed column');
   assert.ok(offsets.includes(60),'a direct deep link loads the selected ancestor beyond its first directory page');
   assert.equal(await active.locator('.library-column').count(),4,'root and each directory remain visible as separate columns');
   assert.equal(await active.locator('.library-column-path').count(),3);
@@ -173,7 +185,7 @@ try {
     assert.notDeepEqual(zebra[0].row,zebra[1].row,`${theme}: adjacent rows retain distinct fills`);
     assert.deepEqual(zebra[0].row,zebra[1].icon,`${theme}: the first row is exactly the second icon background`);
     assert.deepEqual(zebra[1].row,zebra[0].icon,`${theme}: the second row is exactly the first icon background`);
-    await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-library-selected-icons-${theme}-${browserName}.png`});
+    await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-library-selected-icons-${theme}-${browserName}.png`)});
   }
   const widths = () => active.locator('.library-column').evaluateAll(columns => columns.map(column => Math.round(column.getBoundingClientRect().width)));
   const scrollColumns = async x => {
@@ -200,7 +212,7 @@ try {
   const hoverSplitter=await splitterSurface(panelSplitter);
   assert.notEqual(hoverSplitter.fill,idleSplitter.fill,'the shared line fades from transparent to the theme accent');
   assert.deepEqual(await splitterSurface(columnSplitter),hoverSplitter,'hover uses the same accent line thickness and animation as the viewport edge');
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-shared-splitter-${browserName}.png`});
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-shared-splitter-${browserName}.png`)});
   await player.mouse.move(0,0); await managed.mouse.move(0,0);
   const resizeColumn = async (index,delta,cancel=false) => {
     const handle=active.locator('.library-column-splitter').nth(index), box=await handle.boundingBox();
@@ -219,7 +231,7 @@ try {
     return {box:box.toJSON(),available:available.toJSON(),total:total.toJSON(),text:meta.textContent};
   });
   assert.ok(capacityGeometry.available.right<=capacityGeometry.box.right+1&&capacityGeometry.available.bottom<=capacityGeometry.box.bottom+1&&capacityGeometry.total.top>=capacityGeometry.box.bottom,JSON.stringify(capacityGeometry));
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-library-storage-narrow-${browserName}.png`});
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-library-storage-narrow-${browserName}.png`)});
   await resizeColumn(0,200);
   assert.ok(await capacity.evaluate(meta => meta.querySelector('.source-storage-total').getBoundingClientRect().bottom<=meta.getBoundingClientRect().bottom+1),'widening a column restores the complete capacity');
   await resizeColumn(0,-60);
@@ -273,13 +285,24 @@ try {
   await managed.setViewportSize({width:1200,height:820});
   await managed.waitForFunction(() => Math.round(document.querySelector('.library-column').getBoundingClientRect().width)===320);
   assert.deepEqual(await widths(),[320,280,296,280],'responsive clamping never overwrites the desired width');
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-admin-columns-deep-${browserName}.png`});
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-admin-columns-deep-${browserName}.png`)});
   await active.locator('.library-column[data-root=local][data-directory=""] .library-column-path').click();
   await active.locator('.library-column[data-directory="z-branch"] .library-folder').click();
   await active.locator('.library-column[data-directory="z-branch/leaf"] .source-file').waitFor();
   await chooseView('list');
   assert.equal(await embedded.locator('#library-location').inputValue(),'leaf');
   assert.equal(await active.locator('.source-file .filename').innerText(),'nested.mp4');
+  assert.equal(await active.locator('.source-file[aria-disabled], .source-file .source-open[aria-disabled]').count(), 0,
+    'read-only rows do not expose disabled player buttons to assistive technology');
+  const detailedFile = active.locator('.source-file');
+  await detailedFile.locator('.source-annotation-count[data-count="0"]').waitFor();
+  assert.ok(await detailedFile.evaluate(row => {
+    const rect = selector => row.querySelector(selector)?.getBoundingClientRect();
+    const title = rect('.source-title'), size = rect('.source-size-value'), count = rect('.source-annotation-count');
+    const time = rect('.admin-file-modified');
+    return time?.width > 0 && title.right < size.left && size.right < count.left && count.right < time.left
+      && time.right <= row.getBoundingClientRect().right && Math.abs(title.top - time.top) < 5;
+  }), 'wide detail rows align the name, size, annotation total and modification time without overlapping');
   const compactButton=embedded.locator('#library-compact');
   assert.equal(await compactButton.getAttribute('data-compact'),'false');
   await managed.evaluate(() => {window.compactRow=document.querySelector('#source-list .library-list-view .source-file');});
@@ -297,7 +320,7 @@ try {
   await chooseView('columns');
   await active.locator('.library-column').last().locator('.source-file').waitFor();
   assert.equal(await compactButton.getAttribute('data-compact'),'true','compact density is independent of list/column mode');
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-admin-compact-${browserName}.png`});
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-admin-compact-${browserName}.png`)});
   await compactButton.click();
   assert.equal(await embedded.locator('#library-location').inputValue(),'nested','view changes retain the directory search');
   await player.waitForFunction(() => document.querySelector('#library-compact')?.getAttribute('data-compact')==='false');
@@ -313,7 +336,13 @@ try {
   await managed.setViewportSize({width:390,height:820});
   await active.locator('.library-column').last().scrollIntoViewIfNeeded();
   assert.equal(await managed.evaluate(() => document.documentElement.scrollWidth<=innerWidth),true,'columns scroll within the card at narrow widths');
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-admin-columns-narrow-${browserName}.png`});
+  const narrowCount = active.locator('.library-column').last().locator('.source-annotation-count[data-count="0"]');
+  await narrowCount.waitFor({ state: 'visible' });
+  assert.ok(await narrowCount.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return box.width > 12 && box.right <= innerWidth && box.left > node.previousElementSibling.getBoundingClientRect().right;
+  }), 'the zero count stays readable at mobile width');
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-admin-columns-narrow-${browserName}.png`)});
   await managed.setViewportSize({width:1200,height:820});
   await goLibrary('library:local');
 
@@ -337,7 +366,7 @@ try {
       };
       sample();
     });
-    await action(); await managed.waitForTimeout(320);
+    await action();
     await pressedFile.evaluate(async el=>{
       await Promise.all(el.getAnimations().map(animation=>animation.finished.catch(()=>{})));
       await new Promise(requestAnimationFrame);
@@ -347,7 +376,8 @@ try {
   for (const theme of ['dark','light']) {
     await player.evaluate(theme => localStorage.setItem('voidplayer.theme',theme),theme);
     await managed.waitForFunction(theme => document.documentElement.dataset.theme===theme,theme);
-    await pressedFile.locator('.filename').hover(); await managed.waitForTimeout(320);
+    await pressedFile.locator('.filename').hover();
+    await settleAppearance(managed);
     const hoverFill=await pressedFile.evaluate(el => getComputedStyle(el).backgroundColor);
     const press=await sampleFileFill(() => managed.mouse.down());
     const heldFill=press.at(-1).fill;
@@ -382,7 +412,7 @@ try {
   for (const theme of ['dark','light']) {
     await player.evaluate(theme => localStorage.setItem('voidplayer.theme',theme),theme);
     await managed.waitForFunction(theme => document.documentElement.dataset.theme===theme,theme);
-    await managed.waitForTimeout(320);
+    await settleAppearance(managed);
     const select=await sampleSelection(true);
     const deselect=await sampleSelection(false);
     for (const [phase,samples] of [['select',select],['deselect',deselect]]) {
@@ -400,6 +430,20 @@ try {
   const folderRow=name => rootColumn().locator(`.library-folder[data-library-path="${name}"]`);
   await folderRow('folder-000').click();
   await managed.waitForFunction(() => document.querySelector('#library-location').value==='folder-000');
+  const layoutReads = await folderRow('folder-000').evaluate(async row => {
+    let reads = 0;
+    const original = row.getClientRects.bind(row);
+    row.getClientRects = () => { reads++; return original(); };
+    try {
+      const label = document.createElement('span');
+      row.append(label);
+      await Promise.resolve();
+      label.remove();
+      await Promise.resolve();
+      return reads;
+    } finally { delete row.getClientRects; }
+  });
+  assert.equal(layoutReads, 0, 'a thumbnail or count mutation must not measure rows to synchronize selection');
   await folderRow('folder-002').click({modifiers:['Shift']});
   assert.equal(await active.locator('.library-item-selected').count(),3,'Shift selects a contiguous range within one column');
   assert.equal(await embedded.locator('#library-location').inputValue(),'folder-000','multi-selection does not navigate away from its column');
@@ -414,7 +458,7 @@ try {
   assert.equal(await active.locator('.library-item-selected').count(),1);
   assert.equal(await active.locator('.library-item-selected .filename').innerText(),'nested.mp4');
   assert.equal(await active.locator('.library-column-path.library-item-selected').count(),0,'ancestor path markers remain neutral');
-  await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-library-selection-${browserName}.png`});
+  await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-library-selection-${browserName}.png`)});
   await goLibrary('library:local');
   await active.locator('.source-file').click();
   for (const name of ['folder-000','folder-002','folder-004','folder-006']) await folderRow(name).click({modifiers:['Meta']});
@@ -428,7 +472,38 @@ try {
     await managed.mouse.move(box.x+box.width*.5+12,box.y+box.height*.5,{steps:3});
     await managed.locator('.library-drag-preview').waitFor();
   };
+  // A still-writing file blocks the full batch even when another row starts the drag.
+  const pendingSource = rootColumn().locator('.source-file');
+  assert.equal(await pendingSource.getAttribute('data-library-state'), 'ready');
+  await pendingSource.evaluate(row => { row.dataset.libraryState = 'pending'; });
+  try {
+    const other = folderRow('folder-000');
+    await other.scrollIntoViewIfNeeded();
+    const box = await other.boundingBox();
+    await managed.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await managed.mouse.down();
+    await managed.mouse.move(box.x + box.width / 2 + 15, box.y + box.height / 2, { steps: 3 });
+    assert.equal(await managed.locator('.library-drag-preview').count(), 0);
+  } finally {
+    await managed.mouse.up();
+    await pendingSource.evaluate(row => { row.dataset.libraryState = 'ready'; });
+  }
+  assert.equal(moveRequests, 0);
+  assert.equal(await active.locator('.library-item-selected').count(), 5, 'blocked drag preserves the selection');
+  await managed.evaluate(() => document.addEventListener('pointerdown', event => { window.dragPointer = event.pointerId; },
+    { once: true, capture: true }));
   await startFileDrag();
+  const hitReads = await managed.evaluate(() => {
+    const original = document.elementFromPoint.bind(document);
+    let reads = 0;
+    document.elementFromPoint = (x, y) => { reads++; return original(x, y); };
+    try {
+      for (let x = 1; x <= 12; x++) document.dispatchEvent(new PointerEvent('pointermove',
+        { pointerId: window.dragPointer, clientX: x, clientY: 20, pointerType: 'mouse', bubbles: true }));
+      return reads;
+    } finally { delete document.elementFromPoint; }
+  });
+  assert.equal(hitReads, 0, 'rapid pointer events only update coordinates until the next animation frame');
   assert.equal(await managed.locator('.library-drag-item').count(),5,'drag preview is a compact list of the actual selected items');
   assert.equal(await managed.locator('.library-drag-count').innerText(),'5');
   await managed.mouse.move(20,20);
@@ -449,7 +524,7 @@ try {
   await folderRow('folder-010').scrollIntoViewIfNeeded();
   const dragTarget=await folderRow('folder-010').boundingBox();
   await managed.mouse.move(dragTarget.x+dragTarget.width*.5,dragTarget.y+dragTarget.height*.5,{steps:5});
-  await managed.locator('.library-drag-preview').screenshot({path:`/tmp/voidplayer-library-move-preview-${browserName}.png`});
+  await managed.locator('.library-drag-preview').screenshot({path:browserArtifact(`voidplayer-library-move-preview-${browserName}.png`)});
   await dropOn(folderRow('folder-010'));
   assert.equal(moveRequests,1);
   await assert.rejects(readFile(path.join(media,'sample.mp4')),{code:'ENOENT'});
@@ -474,6 +549,9 @@ try {
   await goLibrary('library:local');
   assert.notEqual(await active.locator('.source-file').getAttribute('data-library-version'),beforeRevision);
   assert.equal(await active.locator('.library-item-selected').count(),1,'a metadata refresh preserves path selection without reusing its old media version');
+  // The changed version can still be settling. Do not start the next drag
+  // until the public listing has confirmed that this source is movable.
+  await active.locator('.source-file[data-library-state=ready]').waitFor();
   await chooseView('columns');
   assert.equal(await active.locator('.library-item-selected').count(),0,'changing view does not retain a selection in a hidden column');
   await goLibrary('library:local/z-branch/leaf');
@@ -532,7 +610,9 @@ try {
   await rootColumn().locator('.source-file').click();
   await startFileDrag();
   const divider=active.locator('.library-column-splitter').nth(2);
-  await divider.scrollIntoViewIfNeeded();
+  // Keep both the splitter and its adjacent drop target out of the 28px
+  // auto-scroll zone. A visible splitter may still be at the viewport edge.
+  await divider.evaluate(node => node.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'instant' }));
   const dividerBox=await divider.boundingBox();
   const center=dividerBox.x+dividerBox.width/2,y=dividerBox.y+dividerBox.height/2;
   await managed.mouse.move(center+20,y,{steps:3});
@@ -548,7 +628,7 @@ try {
   await managed.mouse.up();
   assert.equal(moveRequests,4,'releasing over a splitter cannot move files');
   assert.equal(await managed.locator('.library-drag-preview').count(),0);
-  await managed.waitForFunction(() => document.querySelector('.source-file[data-library-path="z-branch/leaf/nested.mp4"]')?.getAttribute('aria-disabled')==='false');
+  await managed.waitForFunction(() => document.querySelector('.source-file[data-library-path="z-branch/leaf/nested.mp4"]')?.dataset.libraryState === 'ready');
   await nestedFile.click({button:'right'});
   const [destination] = await Promise.all([context.waitForEvent('page'),managed.locator('#library-file-menu [data-action=browse-in-player]').click()]);
   await destination.waitForFunction(() => !!window.voidPlayer);
@@ -595,7 +675,7 @@ try {
   for (const theme of ['dark','light']) {
     await player.evaluate(theme => localStorage.setItem('voidplayer.theme',theme),theme);
     await managed.waitForFunction(theme => document.documentElement.dataset.theme===theme,theme);
-    await managed.locator('.admin-library-card').screenshot({path:`/tmp/voidplayer-admin-shared-library-${theme}-${browserName}.png`});
+    await managed.locator('.admin-library-card').screenshot({path:browserArtifact(`voidplayer-admin-shared-library-${theme}-${browserName}.png`)});
   }
   await managed.close(); await player.locator('#toggle-sources').click();
   const direct = await context.newPage();
@@ -609,11 +689,13 @@ try {
     await direct.locator('[data-pane=overview]').click();
     await direct.waitForFunction(expected => document.querySelector('#cpu-trend')?.getAttribute('d')?.split('M').length === expected + 1, visit, { timeout: 5000 });
     assert.notEqual(await direct.locator('#uptime').textContent(), '—');
-    assert.deepEqual(await direct.locator('.overview-trend path').evaluateAll(paths => paths.map(path => path.getTotalLength())), [0, 0],
+    assert.equal(await direct.locator('.overview-chart .overview-point[visibility=visible]').count(), 2,
+      'the first real sample appears without drawing toward missing history');
+    assert.deepEqual(await direct.locator('.overview-trend .overview-line').evaluateAll(paths => paths.map(path => path.getTotalLength())), [0, 0],
       'an isolated observation must show its metric without drawing a dot or bridging a gap');
     if (visit === 2) {
       await direct.locator('[data-pane=overview]').click();
-      await direct.waitForFunction(() => [...document.querySelectorAll('.overview-trend path')].every(path => path.getTotalLength() > 0));
+      await direct.waitForFunction(() => [...document.querySelectorAll('.overview-trend .overview-line')].every(path => path.getTotalLength() > 0));
     }
     await direct.locator('[data-pane=preferences]').click();
   }
@@ -676,7 +758,9 @@ try {
   await automatic.uncheck();
   await analysisContexts.fill('2');
   assert.equal(await page.locator('#analysis-resource-save').isDisabled(), true);
+  assert.equal(await analysisContexts.getAttribute('aria-invalid'), 'true');
   await analysisThreads.fill('3');
+  assert.equal(await analysisContexts.getAttribute('aria-invalid'), 'false');
   await page.getByLabel('服务端分析并发数').fill('12');
   await page.getByRole('button', { name: '保存分析配置', exact: true }).click();
   await page.locator('#analysis-resource-save-state').filter({ hasText: '分析配置已保存' }).waitFor();
@@ -694,8 +778,14 @@ try {
   await page.waitForFunction(() => document.getElementById('analysis-concurrency')?.value === '12');
 
   await page.locator('[data-pane=overview]').click();
-  assert.equal(await page.evaluate(() => { const rows = [...document.querySelectorAll('#pane-overview .admin-properties > div')]; return rows.every((r, i) => !i || r.getBoundingClientRect().top > rows[i-1].getBoundingClientRect().top); }), true, 'properties must remain a single ordered list');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-overview-light-${browserName}.png` });
+  const sections = await page.locator('#pane-overview .admin-properties').evaluateAll(lists => lists.map(list => {
+    const rows = [...list.children].map(row => row.getBoundingClientRect());
+    return { x: rows[0].x, top: rows[0].top, ordered: rows.every((r, i) => !i || r.top >= rows[i - 1].bottom) };
+  }));
+  assert.equal(sections.length, 2);
+  assert.ok(sections.every(panel => panel.ordered), 'overview labels stay paired with their values');
+  assert.ok(sections[0].x < sections[1].x && sections[0].top === sections[1].top, 'index and service share a desktop row');
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-overview-light-${browserName}.png`) });
   const headingBeforeToast=await page.locator('#pane-overview .admin-heading').evaluate(el => el.offsetTop);
   await page.route('**/api/admin/status?view=overview', route => route.fulfill({ status: 503, json: { error: '服务暂不可用，请重试' } }));
   await page.waitForResponse('**/api/admin/status?view=overview');
@@ -705,7 +795,7 @@ try {
   assert.equal(await page.locator('#pane-overview .admin-heading').evaluate(el => el.offsetTop),headingBeforeToast,'errors do not shift page content');
   await page.waitForResponse('**/api/admin/status?view=overview');
   assert.equal(await page.locator('.admin-toast-stack .toast-error').count(),1,'repeated polling errors do not accumulate identical toasts');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-status-error-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-status-error-${browserName}.png`) });
   await page.locator('.admin-toast-stack .toast-close').click();
   await page.locator('.admin-toast-stack .toast').waitFor({state:'hidden'});
   await page.waitForResponse('**/api/admin/status?view=overview');
@@ -734,8 +824,9 @@ try {
   };
   await showScan();
   const rootScan=page.locator('.admin-root-row[data-id=local] .admin-root-scan');
-  assert.equal(await page.locator('#scan-progress, #scan-current, #scan-refresh, #scan-cancel, .admin-root-state, .admin-scan-status').count(),0,
-    'only per-directory scan controls remain; there are no global scan controls or visible progress/status columns');
+  assert.equal(await page.locator('#scan-progress, #scan-current, #scan-refresh, #scan-cancel, .admin-scan-status').count(),0,
+    'scan actions and status stay with their own directory');
+  assert.deepEqual(await page.locator('.admin-root-row .admin-root-state').allInnerTexts(),actualScan.roots.map(() => '已扫描'));
   assert.equal(await page.locator('#control-tooltip').count(),1,'admin controls share one tooltip owner');
   assert.equal(await page.locator('.admin-root-row .admin-root-scan').count(),actualScan.roots.length);
   await rootScan.hover();await page.locator('#control-tooltip').filter({hasText:'已扫描'}).waitFor();
@@ -769,6 +860,7 @@ try {
     scanView={...scanView,roots:scanView.roots.map(root => root.id==='local'?{...root,state}:root)};await showScan();
     await page.locator(`.admin-root-row[data-id=local] .admin-root-scan[data-state=${state}]`).waitFor();
     assert.ok((await rootScan.getAttribute('data-tooltip')).includes(label));
+    assert.equal(await page.locator('.admin-root-row[data-id=local] .admin-root-state').innerText(),label);
   }
   scanView={...scanView,roots:actualScan.roots,job:{...scanView.job,state:'completed',errors:1},
     errors:[{root_id:'local',path:'unreadable',code:'EACCES'}]};await showScan();
@@ -792,11 +884,18 @@ try {
   });
   assert.ok(rootsCard.controls.every(Boolean),'save and reset actions sit above the directory editor');
   assert.ok(rootsCard.borders.every(border => border==='0px'),'directory fields use borderless setting-style fills');
-  assert.deepEqual(await page.locator('.admin-root-columns > span').allTextContents(),['名称','服务器路径'],'the directory editor has one shared header');
+  assert.deepEqual(await page.locator('.admin-root-columns > span').allTextContents(),['名称','服务器路径','扫描状态'],'the directory editor has one shared header');
   assert.equal(await page.locator('.admin-root-row').evaluateAll(rows => rows.every(row => getComputedStyle(row).borderTopWidth==='0px'
     && [...row.querySelectorAll('label')].every(label => !label.textContent.trim()))),true,'directory rows have no separators or repeated headings');
   assert.equal(rootsCard.saveGlyph,'save');assert.equal(rootsCard.saveText,'','the save action is an accessible floppy-disk icon');
   await page.getByLabel('目录名称').first().fill('本机拍摄素材');
+  assert.equal(await page.locator('.admin-root-state').first().innerText(), '待保存');
+  await page.locator('#roots-toggle').click();
+  assert.equal(await page.locator('#roots-form').isVisible(), false);
+  assert.equal(await page.locator('#roots-draft-state').isVisible(), true);
+  assert.equal(await page.locator('#admin-library-browser').isVisible(), true);
+  await page.locator('#roots-toggle').click();
+  assert.equal(await page.getByLabel('目录名称').first().inputValue(), '本机拍摄素材');
   const leavePrompt = page.waitForEvent('dialog');
   const returnClick = page.getByRole('link', { name: '返回播放器', exact: true }).click();
   await (await leavePrompt).dismiss(); await returnClick;
@@ -827,18 +926,18 @@ try {
   await page.locator('#add-root').click();
   assert.equal(await page.locator('.admin-root-row').last().locator('.admin-root-scan').getAttribute('aria-disabled'),'true');
   assert.match(await page.locator('.admin-root-row').last().locator('.admin-root-scan').getAttribute('data-tooltip'),/待保存/);
-  await page.screenshot({ path: `/tmp/voidplayer-admin-library-editing-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-library-editing-${browserName}.png`) });
   await page.getByLabel('目录名称').last().fill('制作素材'); await page.getByLabel('服务器上的目录路径').last().fill(extra);
   await page.getByRole('button', { name: '保存目录', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('save-roots').disabled && document.getElementById('roots-form').getAttribute('aria-busy')==='false');
   assert.equal(await page.locator('#add-root').isEnabled(),true,'saving the draft permits another library');
   const stored = JSON.parse(await readFile(file, 'utf8')); assert.equal(stored.mediaRoots.length, 3); assert.equal(stored.mediaRoots[0].id, 'local'); assert.equal(stored.mediaRoots[0].name, '本机拍摄素材');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-library-light-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-library-light-${browserName}.png`) });
   // Cross-tab theme synchronization uses the existing shared browser preference.
   await player.evaluate(() => localStorage.setItem('voidplayer.theme', 'dark'));
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-library-dark-${browserName}.png` });
-  await page.locator('#roots-form').screenshot({path:`/tmp/voidplayer-admin-roots-card-${browserName}.png`});
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-library-dark-${browserName}.png`) });
+  await page.locator('#roots-form').screenshot({path:browserArtifact(`voidplayer-admin-roots-card-${browserName}.png`)});
   await page.getByRole('button', { name: '日志', exact: true }).click();
   assert.ok(await page.locator('.admin-log-retention').evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.admin-log-tabs').getBoundingClientRect().top));
   await page.locator('#log-storage h3').filter({ hasText: '上传报告' }).waitFor();
@@ -848,14 +947,17 @@ try {
   assert.equal(await page.getByRole('progressbar', {name:'报告数量', exact:true}).getAttribute('max'), String(logStorage.storage.reports.maxFiles));
   assert.equal(await page.getByRole('progressbar', {name:'报告数量', exact:true}).getAttribute('value'), String(logStorage.storage.reports.files));
   assert.equal(await page.getByRole('progressbar', {name:'存储占用', exact:true}).count(), 2);
-  assert.equal(await page.locator('.admin-log-item').first().evaluate(row => getComputedStyle(row).padding), '4px');
+  assert.ok(await page.locator('.admin-log-item').first().evaluate(row => {
+    const box = row.getBoundingClientRect();
+    return box.height >= 52 && row.scrollWidth <= row.clientWidth && row.querySelector('strong').getBoundingClientRect().top > box.top;
+  }), 'log rows have space for a timestamp and metadata, without horizontal clipping');
   await page.locator('.admin-log-item').first().click();
   await page.waitForFunction(() => document.getElementById('log-json')?.value.includes('admin-browser'));
   assert.ok((await page.locator('#log-json').inputValue()).includes('<script>'));
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '下载', exact: true }).click()]);
   assert.equal(download.suggestedFilename(), log.name);
   assert.equal(await page.locator('#log-json').evaluate(e => e.clientHeight > 350 && e.clientWidth > 500), true, 'log JSON must use the available content area');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-logs-dark-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-logs-dark-${browserName}.png`) });
   await page.getByRole('button', { name: '删除选中日志', exact: true }).click(); await page.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal((await (await fetch(base + '/api/admin/logs')).json()).entries.length, 1);
   await page.getByRole('button', { name: '删除选中日志', exact: true }).click(); await page.getByRole('button', { name: '删除日志', exact: true }).click();
@@ -886,14 +988,18 @@ try {
     assert.ok(result.bytes > 0 && result.bytes <= 64 * 1024 * 1024);
     if (kind !== 'storage') { assert.ok(result.client.bytes > 0); assert.ok(result.client.elapsedMs > 0); }
     assert.ok(!(await page.locator('#measure-rate').textContent()).includes('NaN'));
+    const meters = await page.locator('.admin-measure-metrics progress').evaluateAll(items =>
+      items.map(item => ({ max: item.max, current: item.value })));
+    assert.deepEqual(meters.map(item => item.max), [result.limitBytes, result.seconds * 1000]);
+    assert.ok(meters.every(item => item.current > 0 && item.current <= item.max));
   }
-  await page.screenshot({ path: `/tmp/voidplayer-admin-measure-dark-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-measure-dark-${browserName}.png`) });
   assert.equal(await page.locator('.admin-measure-metrics > div').first().evaluate(tile => getComputedStyle(tile).background),
     await page.locator('#pane-overview .admin-metrics > div').first().evaluate(tile => getComputedStyle(tile).background),
     'overview and measurements share the same neutral metric surface');
   await player.evaluate(() => localStorage.setItem('voidplayer.theme', 'light'));
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
-  await page.screenshot({ path: `/tmp/voidplayer-admin-measure-light-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-measure-light-${browserName}.png`) });
   // Hold the first browser transfer so cancellation is exercised mid-task,
   // independent of how quickly localhost can exhaust the byte budget.
   await page.route('**/api/admin/measurements/*/transfer', async route => { await new Promise(r => setTimeout(r, 400)); await route.continue().catch(() => {}); });
@@ -909,6 +1015,20 @@ try {
       await page.getByRole('button', { name, exact: true }).click();
       const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.admin-content > section:not([hidden])')].every(e => e.scrollWidth <= e.clientWidth + 1));
       assert.equal(fits, true, `${name} overflows at ${width}px`);
+      if (name === '首选项') {
+        const fields = await page.evaluate(() => {
+          const language = document.querySelector('#language-choice').getBoundingClientRect();
+          const toggle = document.querySelector('#analysis-auto-threads').getBoundingClientRect();
+          const limit = document.querySelector('#analysis-threads').getBoundingClientRect();
+          return { languageHeight: language.height, drift: Math.abs(toggle.right - limit.right) };
+        });
+        assert.ok(fields.languageHeight <= 44 && fields.drift < 1, 'language stays on one line and analysis controls align');
+      }
+      if (name === '测速') {
+        const [left, right] = await page.locator('.admin-measure-layout > div').evaluateAll(items =>
+          items.map(item => item.getBoundingClientRect().top));
+        assert.equal(left === right, width >= 1280, 'results stack below setup on narrow viewports');
+      }
       if (width === 390) {
         const visible = await page.locator('#admin-navigation-items').evaluate(strip => {
           const buttons = [...strip.querySelectorAll('button')], active = strip.querySelector('[aria-current=page]');
@@ -918,7 +1038,7 @@ try {
         });
         assert.ok(visible, `${name} stays visible in a single row of categories`);
       }
-      await page.screenshot({ path: `/tmp/voidplayer-admin-${name}-${width}-${browserName}.png` });
+      await page.screenshot({ path: browserArtifact(`voidplayer-admin-${name}-${width}-${browserName}.png`) });
     }
   }
   assert.equal(await page.locator('[data-pane=quality], [data-pane=tasks], [data-pane=discovery]').count(), 0);
@@ -929,7 +1049,7 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 820 });
   await page.getByRole('button', { name: '媒体库', exact: true }).click();
-  await page.screenshot({ path: `/tmp/voidplayer-admin-library-narrow-${browserName}.png` });
+  await page.screenshot({ path: browserArtifact(`voidplayer-admin-library-narrow-${browserName}.png`) });
   assert.equal(await page.getByRole('link', { name: '返回播放器', exact: true }).isVisible(), true, 'mobile keeps a return link');
   const backBox = await page.getByRole('link', { name: '返回播放器', exact: true }).boundingBox();
   assert.ok(backBox.x >= 0 && backBox.x + backBox.width <= 390, 'mobile return link stays inside the viewport');
@@ -968,13 +1088,19 @@ try {
   await player.close();
   await page.bringToFront();
   await page.clock.resume();
+  await page.evaluate(installAdminObservationLifecycle);
   const requestReads = [], overviewReads = [];
+  const revalidated = Promise.withResolvers();
   // WebKit can expose a revalidated response as 200 in its browser protocol.
   // Observe the actual server response and the client's conditional header.
   const recordResponses = (request, response) => {
     const pathname = new URL(request.url, base).pathname;
     response.once('finish', () => {
-      if (pathname === '/api/admin/requests') requestReads.push({ status: response.statusCode, conditional: !!request.headers['if-none-match'] });
+      if (pathname === '/api/admin/requests') {
+        const read = { status: response.statusCode, conditional: !!request.headers['if-none-match'] };
+        requestReads.push(read);
+        if (read.status === 304 && read.conditional) revalidated.resolve();
+      }
       if (pathname === '/api/admin/status') overviewReads.push(request.url);
     });
   };
@@ -992,14 +1118,18 @@ try {
   assert.ok(await page.locator('#uploads-view').isVisible(), 'a late response cannot switch away from reports');
   await page.unroute('**/api/admin/requests?*', delayFirstHistory);
   await page.locator('[data-log-mode=requests]').click();
-  await page.waitForLoadState('networkidle'); await page.waitForTimeout(6500);
+  await withinBrowserPhase(() => revalidated.promise, 10000, {
+    engine: browserName, caseName: 'admin', phase: 'request history validator',
+  });
   assert.ok(requestReads.some(read => read.status === 304 && read.conditional), 'unchanged request history sends a validator and reuses the current actor snapshot');
   assert.ok(await page.locator('#request-list .admin-request-row').count() > 0, 'the revalidated snapshot stays rendered');
   await page.locator('#request-list .admin-request-row > span:first-child').filter({ hasText: '127.0.0.1' }).first().waitFor();
   assert.equal(overviewReads.length, 0, 'request history does not poll the hidden overview');
   await page.locator('[data-pane=annotations]').click(); await page.waitForLoadState('networkidle');
   const readsAfterHide = requestReads.length;
-  await page.waitForTimeout(4000);
+  // Advance past a full hidden polling interval and drain real HTTP readers.
+  await page.clock.fastForward(4000);
+  await drainAdminObservations(page);
   assert.equal(requestReads.length, readsAfterHide, 'hidden request history stops observing');
   assert.equal(overviewReads.length, 0, 'other management panes do not fetch overview snapshots');
   service.server.off('request', recordResponses);

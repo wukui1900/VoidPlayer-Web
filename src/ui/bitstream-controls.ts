@@ -2,6 +2,8 @@ import { overlayMode } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { installStreamInfo } from './stream-info.ts';
 import { analyzeVvc, releaseVvcWorker, type VvcHistory, type VvcTiming } from '../analysis/bitstream/vvdec.ts';
 import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
+import { requireElement as $ } from './require-element.ts';
+import { cssDurationMs } from './css-time.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
 import type { Slot } from '../../shared/review/model.ts';
@@ -68,7 +70,6 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   selected(): Slot;
 }) {
   const host = document.getElementById('bitstream-inspector')!;
-  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const panel = $('analysis-overlay-panel'), trigger = $('toggle-analysis-overlay');
   let open = false, initialized = false, mode: Dimension = 'modes', boundaries = true, ctuGrid = true, opacity = 50;
   let predPlane: PredictionPlane = 'Y', predIntraDir = false, predMvL0 = true, predMvL1 = true;
@@ -125,7 +126,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       <div id="bitstream-frame-region" class="bitstream-fold-region" inert><div class="bitstream-fold-clip"><div id="bitstream-frame-inspector"></div></div></div>
     </div>`;
   const entries = new Map<Slot, Entry>();
-  let lastState = session.getState();
+  let lastState = session.getViewState();
   const life = new AbortController();
   const streamInfo = installStreamInfo(session, () => render(), life.signal);
   const hoverCard = installBlockHoverCard(viewport, life.signal);
@@ -289,7 +290,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     const after = host.getBoundingClientRect().height;
     if (Math.abs(before - after) < 1) { stopModeResize(); return; }
     const style = getComputedStyle(host);
-    const duration = Number.parseFloat(style.getPropertyValue('--panel-motion-duration'));
+    const duration = cssDurationMs(style.getPropertyValue('--panel-motion-duration'));
     const easing = style.getPropertyValue('--panel-motion-easing').trim();
     const animation = host.animate({ height: [`${before}px`, `${after}px`] }, { duration, easing, fill: 'both' });
     modeResize = animation;
@@ -792,7 +793,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       if (!requested || current?.commit !== requested.commit || current.generation !== requested.generation) {
         return;
       }
-      const result = await session.requestBitstreamAnalysis(slot, controller.signal);
+      const result = await session.requestBitstreamAnalysis(slot, controller.signal, 'block-view');
       controller.signal.throwIfAborted();
       entry.result = result; entry.resultKey = tokenKey(requested) ?? undefined;
       if (tokenKey(session.getPresentedFrame(slot)) === entry.resultKey) entry.overlay?.setResult(result);
@@ -818,14 +819,20 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     if (!hoverPointer || life.signal.aborted) return;
     const {slot, x: clientX, y: clientY} = hoverPointer;
     const entry = entries.get(slot);
-    const stage = stages.get(slot)!.getBoundingClientRect();
-    const hit = entry?.enabled && stage.width > 0 && stage.height > 0 && drawingLayers.get(slot)!.hasAttribute('hidden') ?
-      entry.overlay?.hitWithDisplacement(clientX - stage.left, clientY - stage.top) : null;
+    const hoveredFrame = entry?.enabled && entry.overlay && drawingLayers.get(slot)!.hasAttribute('hidden') ? cached(slot) : null;
+    if (!hoveredFrame) {
+      for (const target of entries.values()) target.overlay?.setHoveredBlock(null);
+      hoverCard.hide();
+      return;
+    }
+    const stage = stages.get(slot)!.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
+    const hit = stage.width > 0 && stage.height > 0 ?
+      entry?.overlay?.hitWithDisplacement(clientX - stage.left, clientY - stage.top) : null;
     const tracks: BlockHoverTrack[] = [];
     for (const track of lastState.tracks) {
       const target = entries.get(track.slot);
       const point = hit && target?.enabled && track.visible ? track.slot === slot ? hit : target.overlay?.hitDisplacement(hit.displacement) : null;
-      const frame = point ? cached(track.slot) : null;
+      const frame = point ? track.slot === slot ? hoveredFrame : cached(track.slot) : null;
       const predOpts = point && target ? predictionOptionsFor(target, frame) : null;
       const highlightRect = point ? (activePredictionRect(point.coded, predOpts) ?? point.block) : null;
       target?.overlay?.setHoveredBlock(boundaries ? highlightRect : null);
@@ -856,7 +863,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         intraDetail, interDetail,
         quality: blockQuality ? { degradation: blockQuality.degradation, severity: blockQuality.severity, cause: blockQuality.cause } : null });
     }
-    hoverCard.show(tracks, clientX, clientY);
+    hoverCard.show(tracks, clientX, clientY, bounds);
   }
 
   function resolveSelection() {
@@ -905,10 +912,18 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     }, {signal:life.signal});
   }
   window.addEventListener('blur', clearHover, {signal:life.signal});
-  const offFrames=session.subscribePresentedFrames(slot=>{
-    const entry=entries.get(slot);if(!entry)return;
-    entry.message=undefined;
-    if (hoverPointer?.slot === slot) hoverCard.hide();
+  const offFrames = session.subscribePresentedFrames(slot => {
+    const entry = entries.get(slot);
+    if (!entry) return;
+    entry.message = undefined;
+    // During playback every slot may commit before the next paint. Keep a
+    // measured card mounted and refresh all its rows once for that paint.
+    if (lastState.playing) {
+      if (entry.enabled) scheduleHover();
+      return;
+    }
+    // A paused step must invalidate the previous picture synchronously.
+    if (entry.enabled && hoverPointer) hoverCard.hide();
     render();
   });
   function inspectQuality(slot: Slot, options?: { filterDegraded?: boolean }) {

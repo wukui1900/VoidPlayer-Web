@@ -1,8 +1,11 @@
+import { installPager, pagerShell } from '../ui/pagination.ts';
+import { installSearch, searchField } from '../ui/list-controls.ts';
+import { requireElement as $ } from '../ui/require-element.ts';
 import { PollingCadence } from '../services/polling-cadence.ts';
 import { requestError } from './diagnostics.ts';
 import { apiError } from '../services/api-error.ts';
 import { localizedText, type LocalizedValue } from '../ui/live-localization.ts';
-import { onLanguageChange, formatDate, t, th, msg } from '../i18n.ts';
+import { onLanguageChange, formatBytes, formatDate, t, th, msg } from '../i18n.ts';
 import { installChoiceMenu } from '../ui/choice-menu.ts';
 import { icon } from '../ui/icons.ts';
 import type { MeasurementResult, MeasurementKind } from '../../shared/service/measurement.ts';
@@ -13,18 +16,37 @@ const reasonLabels = () => ( { duration: t(msg("admin.reasonDuration", "达到�
 const active = (r: MeasurementResult | null) => !!r && ['preparing', 'running', 'stopping'].includes(r.state);
 const MiB = 1024 ** 2;
 export function measurementShell() {
-  return `<section id="pane-measurements" hidden><header class="admin-heading"><h1>${th(msg("admin.measureTitle", "测速"))}</h1><div class="admin-button-group"><button id="measure-cancel" hidden disabled>${icon('close')}${th(msg("admin.cancelTest", "取消测试"))}</button><button id="measure-start" class="admin-primary">${icon('play')}${th(msg("admin.startTest", "开始测试"))}</button></div></header>
+  return `<section id="pane-measurements" hidden><header class="admin-heading"><h1>${th(msg("admin.measureTitle", "测速"))}</h1></header>
+    <div class="admin-measure-layout">
+    <div class="admin-measure-config">
     <h2 id="measure-settings-title">${th(msg("admin.testSettings", "测试设置"))}</h2>
     <section class="admin-settings-card" aria-labelledby="measure-settings-title"><div class="admin-measure-options">${[['kind', t(msg("admin.optKind", "测试类型"))], ['seconds', t(msg("admin.optSeconds", "最长时长"))], ['limit', t(msg("admin.optLimit", "数据量上限"))]].map(([id, label]) => `<label>${label}<button type="button" class="choice-trigger" id="measure-${id}" aria-label="${label}"></button></label>`).join('')}</div>
-    <div id="measure-media-picker" hidden><div class="admin-measure-search"><label>${th(msg("admin.filterMedia", "筛选媒体"))}<input id="measure-search" type="search" placeholder="${th(msg("admin.searchLibrary", "搜索媒体库"))}" maxlength="200"></label><button id="measure-search-button">${icon('search')}${th(msg("admin.search", "搜索"))}</button></div><label class="admin-measure-file">${th(msg("admin.readMedia", "读取的媒体"))}<button type="button" class="choice-trigger" id="measure-media" aria-label="${th(msg("admin.readMedia", "读取的媒体"))}"></button></label><div class="admin-actions"><span id="measure-media-page" class="admin-caption"></span><button id="measure-media-prev">${th(msg("admin.prevPage", "上一页"))}</button><button id="measure-media-next">${th(msg("admin.nextPage", "下一页"))}</button></div></div>
+    <div id="measure-media-picker" hidden>
+      ${searchField({ id: 'measure-search', label: th(msg('admin.filterMedia', '筛选媒体')),
+        placeholder: th(msg('admin.searchLibrary', '搜索媒体库')), limit: 200 })}
+      <label class="admin-measure-file">${th(msg('admin.readMedia', '读取的媒体'))}
+        <button type="button" class="choice-trigger" id="measure-media" aria-label="${th(msg('admin.readMedia', '读取的媒体'))}"></button>
+      </label>
+      <div class="admin-measure-pages">
+        <span id="measure-media-summary" class="admin-caption"></span>
+        ${pagerShell('measure-media', th(msg('admin.mediaPages', '媒体分页')), 'editable')}
+      </div>
+    </div>
+    <div class="admin-measure-actions">
+      <button type="button" id="measure-start" class="admin-primary">${icon('play')}${th(msg('admin.startTest', '开始测试'))}</button>
+      <button type="button" id="measure-cancel" hidden disabled>${icon('close')}${th(msg('admin.cancelTest', '取消测试'))}</button>
+    </div>
     </section>
-    <div class="admin-section-title"><h2>${th(msg("admin.resultsTitle", "测试结果"))}</h2><span id="measure-state" class="admin-caption" role="status" aria-live="polite">${th(msg("admin.notStarted", "尚未开始"))}</span></div><p id="measure-empty" class="admin-caption">${th(msg("admin.resultsHint", "完成测试后显示速度、传输量和耗时"))}</p>
-    <div id="measure-result" hidden><div class="admin-metrics admin-measure-metrics"><div><span>${th(msg("admin.netRate", "网络速率"))}</span><strong id="measure-rate">—</strong></div><div><span>${th(msg("admin.throughput", "传输速度"))}</span><strong id="measure-speed">—</strong></div><div><span>${th(msg("admin.dataDone", "已完成数据"))}</span><strong id="measure-bytes">—</strong></div><div><span>${th(msg("admin.elapsed", "实际耗时"))}</span><strong id="measure-elapsed">—</strong></div></div>
+    </div>
+    <div class="admin-measure-output">
+    <div class="admin-section-title"><h2>${th(msg("admin.resultsTitle", "测试结果"))}</h2><span id="measure-state" class="admin-caption" role="status" aria-live="polite">${th(msg("admin.notStarted", "尚未开始"))}</span></div><div id="measure-empty" class="admin-empty">${icon('gauge')}<p>${th(msg("admin.resultsHint", "完成测试后显示速度、传输量和耗时"))}</p></div>
+    <div id="measure-result" hidden><div class="admin-metrics admin-measure-metrics"><div><span>${icon("gauge")}${th(msg("admin.netRate", "网络速率"))}</span><strong id="measure-rate">—</strong></div><div><span>${icon("chart")}${th(msg("admin.throughput", "传输速度"))}</span><strong id="measure-speed">—</strong></div><div><span>${icon("database")}${th(msg("admin.dataDone", "已完成数据"))}</span><strong id="measure-bytes">—</strong><progress id="measure-data-progress" aria-label="${th(msg('admin.dataDone', '已完成数据'))}"></progress></div><div><span>${icon("clock")}${th(msg("admin.elapsed", "实际耗时"))}</span><strong id="measure-elapsed">—</strong><progress id="measure-time-progress" aria-label="${th(msg('admin.elapsed', '实际耗时'))}"></progress></div></div>
     <dl class="admin-properties admin-measure-result"><div><dt>${th(msg("admin.testConditions", "测试条件"))}</dt><dd id="measure-result-condition">—</dd></div><div><dt>${th(msg("admin.measureSource", "测量来源"))}</dt><dd id="measure-origin">—</dd></div><div><dt>${th(msg("admin.blocks", "请求 / 读取块"))}</dt><dd id="measure-count">—</dd></div><div><dt>${th(msg("admin.mediaVersion", "媒体与版本"))}</dt><dd id="measure-source">—</dd></div><div><dt>${th(msg("admin.endReason", "结束原因"))}</dt><dd id="measure-reason">—</dd></div></dl></div>
+    </div>
+    </div>
   </section>`;
 }
 export function installMeasurements(life: AbortSignal, notice: (message: LocalizedValue, error?: boolean) => void) {
-  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const text = (id: string, value: LocalizedValue) => { localizedText($(id), value); };
   let kinds = kindLabels(), labels = stateLabels(), reasons = reasonLabels();
   onLanguageChange(() => { kinds = kindLabels(); labels = stateLabels(); reasons = reasonLabels(); }, life);
@@ -53,7 +75,11 @@ export function installMeasurements(life: AbortSignal, notice: (message: Localiz
   let result: MeasurementResult | null = null, ownId: string | null = null, running = false, visible = false, pollBusy = false;
   const cadence = new PollingCadence(750);
   let client: { bytes: number; requests: number; elapsedMs: number } | undefined, transfer: AbortController | null = null;
-  let offset = 0, nextOffset: number | null = null, query = '', mediaSequence = 0;
+  const mediaLimit = 60;
+  let offset = 0, mediaPages = 1, query = '', mediaSequence = 0, mediaLoading = false;
+  const mediaPager = installPager($('measure-media-pager'), life, page => {
+    void safe(() => loadMedia((page - 1) * mediaLimit));
+  });
   let media = new Map<string, LibraryEntry>();
   let mediaRevision: number | null = null, mediaPending = false, mediaAt = 0;
   const kind = () => values['measure-kind'] as MeasurementKind;
@@ -66,16 +92,32 @@ export function installMeasurements(life: AbortSignal, notice: (message: Localiz
     const busy = running || active(result);
     for (const id of ['measure-kind', 'measure-seconds', 'measure-limit', 'measure-search', 'measure-search-button', 'measure-media']) $(id).toggleAttribute('disabled', busy);
     for (const [id, menu] of Object.entries(menus)) menu.sync(values[id], choices[id].find(o => o.value === values[id])?.label ?? chooseMediaLabel, !busy && visible);
-    $('measure-start').toggleAttribute('disabled', busy || (['storage', 'concurrent'].includes(kind()) && !media.has(values['measure-media'])));
+    const needsMedia = ['storage', 'concurrent'].includes(kind());
+    $('measure-start').toggleAttribute('disabled', busy || (needsMedia && (mediaLoading || !media.has(values['measure-media']))));
+    $('measure-start').hidden = active(result);
     $('measure-cancel').hidden = !active(result);
     $('measure-cancel').toggleAttribute('disabled', !active(result) || result?.state === 'stopping');
-    $('measure-media-prev').toggleAttribute('disabled', busy || offset === 0); $('measure-media-next').toggleAttribute('disabled', busy || nextOffset === null);
+    $('measure-media-pager').hidden = mediaPages <= 1;
+    mediaPager.sync({ page: 1 + Math.floor(offset / mediaLimit), pages: mediaPages, disabled: busy, busy: mediaLoading });
   }
   function render() {
-    controls(); $('measure-result').hidden = !result; $('measure-empty').hidden = !!result; if (!result) return; const current = result;
+    controls();
+    $('measure-result').hidden = !result;
+    $('measure-empty').hidden = !!result;
+    $('measure-state').dataset.state = result?.state ?? 'idle';
+    if (!result) {
+      text('measure-state', () => t(msg('admin.notStarted', '尚未开始')));
+      return;
+    }
+    const current = result;
     text('measure-state', () => `${kinds[current.kind]} · ${labels[current.state]}${current.error ? ` · ${requestError({message:current.error})}` : ''}`);
     const sample = current.id === ownId && client ? client : current.client ?? result;
     const elapsed = Math.max(0, sample.elapsedMs), rate = elapsed ? sample.bytes * 1000 / elapsed : 0;
+    const data = $<HTMLProgressElement>('measure-data-progress'), time = $<HTMLProgressElement>('measure-time-progress');
+    data.max = current.limitBytes;
+    data.value = sample.bytes;
+    time.max = current.seconds * 1000;
+    time.value = elapsed;
     text('measure-rate', () => `${(rate * 8 / 1e6).toFixed(1)} Mbps`); text('measure-speed', () => `${(rate / MiB).toFixed(1)} MiB/s`);
     text('measure-bytes', () => `${(sample.bytes / MiB).toFixed(1)} MiB`); text('measure-elapsed', () => t(msg("activity.durationSeconds", "{s} 秒"), { s: (elapsed / 1000).toFixed(2) }));
     text('measure-result-condition', () => t(msg("admin.resultConditions", "{concurrency} 路 · 最长 {seconds} 秒 · 上限 {limit} MiB · {date}"), {concurrency:current.concurrency,seconds:current.seconds,limit:current.limitBytes / MiB,date:formatDate(current.startedAt)}));
@@ -88,24 +130,40 @@ export function installMeasurements(life: AbortSignal, notice: (message: Localiz
     if (pollBusy || (!visible && !running) || document.hidden && !running || life.aborted) return; pollBusy = true;
     try { result = (await api<{ job: MeasurementResult | null }>('/api/admin/measurements')).job;
       cadence.observe(result, running || active(result)); render();
-      if (visible && !running && !active(result) && mediaPending && ['storage', 'concurrent'].includes(kind()) && performance.now() - mediaAt > 1500) await loadMedia(); }
+      if (visible && !running && !active(result) && !mediaLoading && mediaPending && ['storage', 'concurrent'].includes(kind()) && performance.now() - mediaAt > 1500) await loadMedia(); }
     catch (error) { if (!life.aborted) notice(() => requestError(error), true); }
     finally { pollBusy = false; }
   }
-  async function loadMedia() {
-    const sequence = ++mediaSequence; mediaAt = performance.now();
+  async function loadMedia(target = offset, filter = query): Promise<void> {
+    const sequence = ++mediaSequence;
+    mediaAt = performance.now();
+    mediaLoading = true;
+    controls();
     let page: LibraryPage;
-    try { page = await api<LibraryPage>(`/api/library/browse?recursive=1&limit=60&offset=${offset}&search=${encodeURIComponent(query)}${offset && mediaRevision !== null ? `&revision=${mediaRevision}` : ''}`); }
-    catch (error) { if ((error as { status?: number }).status === 409 && sequence === mediaSequence) { offset = 0; mediaRevision = null; return loadMedia(); } throw error; }
+    try {
+      const params = new URLSearchParams({ recursive: '1', limit: String(mediaLimit), offset: String(target), search: filter });
+      if (target && mediaRevision !== null) params.set('revision', String(mediaRevision));
+      page = await api<LibraryPage>('/api/library/browse?' + params);
+    } catch (error) {
+      if (sequence !== mediaSequence) return;
+      if (target && (error as { status?: number }).status === 409) return loadMedia(0, filter);
+      throw error;
+    } finally {
+      if (sequence === mediaSequence) { mediaLoading = false; controls(); }
+    }
     if (sequence !== mediaSequence) return;
+    offset = page.offset;
+    query = filter;
+    mediaPages = Math.max(1, Math.ceil(page.total / mediaLimit));
     mediaRevision = page.revision; mediaPending = page.scanning || page.entries.some(e => e.state === 'pending');
     const previous = values['measure-media'];
-    media = new Map(page.entries.filter(e => e.state === 'ready' && e.size > 0 && e.version).map(e => [e.id, e])); nextOffset = page.nextOffset;
-    choices['measure-media'] = [...media.values()].map(e => ({ value: e.id, label: `${e.root} / ${e.name} · ${(e.size / MiB).toFixed(1)} MiB` }));
+    media = new Map(page.entries.filter(e => e.state === 'ready' && e.size > 0 && e.version).map(e => [e.id, e]));
+    choices['measure-media'] = [...media.values()].map(e => ({ value: e.id, label: `${e.root} / ${e.name} · ${formatBytes(e.size)}` }));
     if (!media.size) choices['measure-media'].push({ value: '', label: mediaPending ? t(msg("admin.waitStable", "等待媒体写入稳定或扫描完成…")) : t(msg("admin.noReadableMedia", "本页没有可读媒体")) });
     values['measure-media'] = media.has(previous) ? previous : choices['measure-media'][0].value;
     menus['measure-media'].setOptions(choices['measure-media']);
-    text('measure-media-page', () => t(msg("admin.pageCaption", "共 {total} 项 · 第 {n} 页，仅显示可读的非空文件"), { total: page.total, n: Math.floor(offset / 60) + 1 })); controls();
+    text('measure-media-summary', () => t(msg('admin.mediaPageCount', '共 {total} 项，仅读取非空且可用的媒体'), { total: page.total }));
+    controls();
   }
   function configure() {
     const needsMedia = ['storage', 'concurrent'].includes(kind());
@@ -159,10 +217,7 @@ export function installMeasurements(life: AbortSignal, notice: (message: Localiz
     } finally { running = false; render(); }
   });
   $('measure-cancel').onclick = () => void safe(async () => { if (!result) return; result = (await api<{ job: MeasurementResult }>(`/api/admin/measurements/${result.id}`, 'DELETE')).job; transfer?.abort(); render(); });
-  const search = () => { query = $<HTMLInputElement>('measure-search').value.trim(); offset = 0; void safe(loadMedia); };
-  $('measure-search-button').onclick = search; $('measure-search').onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); search(); } };
-  $('measure-media-prev').onclick = () => { offset = Math.max(0, offset - 60); void safe(loadMedia); };
-  $('measure-media-next').onclick = () => { if (nextOffset !== null) { offset = nextOffset; void safe(loadMedia); } };
+  installSearch($<HTMLInputElement>('measure-search'), life, value => void safe(() => loadMedia(0, value)));
   const timer = setInterval(() => { if (cadence.ready(running || visible && !document.hidden)) void poll(); }, 750);
   life.addEventListener('abort', () => { clearInterval(timer); Object.values(menus).forEach(menu => menu.dispose()); transfer?.abort(); if (active(result) && result?.id === ownId) void fetch(`/api/admin/measurements/${ownId}`, { method: 'DELETE', headers: { 'x-voidplayer-action': 'admin' }, keepalive: true }).catch(() => {}); }, { once: true });
   configure();

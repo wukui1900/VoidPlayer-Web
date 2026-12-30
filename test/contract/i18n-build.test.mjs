@@ -4,6 +4,10 @@ import {checkMediaTranslationBoundary} from '../../scripts/testing/i18n-architec
 import {extract,validate,parameters,pseudo,generate,validateScope,portablePath} from '../../scripts/i18n.mjs';
 import {lowerDescriptors} from '../../scripts/testing/i18n-transform.mjs';
 const root=join(import.meta.dirname,'../..');
+test('message lowering never rewrites a partially parsed source file', () => {
+  const code = "import { msg } from './i18n.ts';msg('test.id','测试');const bad = ;";
+  assert.throws(() => lowerDescriptors(code, '/src/ui/example.ts'), /example\.ts:1:\d+.*TS\d+/);
+});
 test('ICU validation rejects stale/missing translations, malformed syntax, wrong parameters and conflicting IDs',()=>{
  const m={count:{source:'{count, plural, other {# 项}}',params:{count:'number'}}};
  const good={count:{source:m.count.source,translation:'{count, plural, one {One} other {# items}}'}};validate(m,good);
@@ -97,12 +101,48 @@ test('scope completeness catches new hardcoded copy and does not mask unused exc
  }finally{rmSync(temp,{recursive:true});}
 });
 
+test('new core and shared diagnostics require registered translations, including parameters and seek failures', () => {
+  withCatalogProject(temp => {
+    mkdirSync(join(temp, 'shared'));
+    writeFileSync(join(temp, 'src/core.ts'), "throw new Error('操作暂不可用。');");
+    assert.throws(() => validateScope(temp), /Unregistered diagnostic.*core.ts/);
+    writeFileSync(join(temp, 'src/core.ts'), "log.warn('media', '诊断原文');throw new DOMException('已取消。', 'AbortError');");
+    writeFileSync(join(temp, 'shared/frame.ts'), "throw new MediaOpenError('decode', `画面 ${number} 不可用。`);");
+    assert.throws(() => validateScope(temp), /Unregistered diagnostic.*frame.ts/);
+    const registered = { 'diagnostic.frameUnavailable': '画面 {number} 不可用。' };
+    writeFileSync(join(temp, 'locales/diagnostics.json'), JSON.stringify(registered));
+    validateScope(temp);
+    assert.deepEqual(extract(temp)['diagnostic.frameUnavailable'].locations, ['shared/frame.ts:1']);
+    writeFileSync(join(temp, 'src/core.ts'), "const result = { reason: '定位失败。' };");
+    assert.throws(() => validateScope(temp), /Unregistered diagnostic.*定位失败/);
+    writeFileSync(join(temp, 'src/core.ts'), '');
+    writeFileSync(join(temp, 'shared/frame.ts'), '');
+    assert.throws(() => validateScope(temp), /Unused diagnostic/);
+  });
+});
+
 test('translation dependencies do not enter media/worker/presenter graphs or progress callbacks',()=>{
  checkMediaTranslationBoundary(root);
- for(const file of ['src/main.ts','src/ui/workbench/tracks.ts']){
-  const code=readFileSync(join(root,file),'utf8');const tree=ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true);let body;
-  function find(node){if(ts.isFunctionDeclaration(node)&&node.name?.text==='renderProgress')body=node.body.getText(tree);ts.forEachChild(node,find);}find(tree);assert.ok(body,file);
-  assert.doesNotMatch(body,/\b(?:t|tr|th|msg|formatDate|formatNumber)\(/,file);
+ const translationCalls = new Set(['t', 'tr', 'th', 'msg', 'formatDate', 'formatNumber']);
+ for (const file of ['src/ui/playback-controls.ts', 'src/ui/workbench/tracks.ts']) {
+   const tree = ts.createSourceFile(file, readFileSync(join(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
+   let callbacks = 0;
+   function check(node) {
+     if (ts.isCallExpression(node)) {
+       const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+       if (ts.isIdentifier(callee)) assert.ok(!translationCalls.has(callee.text), `${file}: ${callee.text} on the progress path`);
+     }
+     ts.forEachChild(node, check);
+   }
+   function find(node) {
+     if (ts.isFunctionDeclaration(node) && node.name?.text === 'renderProgress' && node.body) {
+       callbacks++;
+       check(node.body);
+     }
+     ts.forEachChild(node, find);
+   }
+   find(tree);
+   assert.equal(callbacks, 1, file);
  }
 });
 
@@ -145,7 +185,7 @@ test('media architecture negative fixtures reject missing roots and thumbnail de
   const worker=join(temp,'src/thumbnails/pixel-worker.ts');
   await t.test('thumbnail root rejects imports, re-exports and literal dynamic imports',()=>{
    try{
-    for(const code of ["import {msg} from '../i18n.ts';","export {msg} from '../i18n.ts';","void import('../i18n.ts');"]){
+    for(const code of ["import {msg} from '../i18n.ts';","export {msg} from '../i18n.ts';","void import('../i18n.ts');", "import {type Message} from '../i18n.ts';"]){
      writeFileSync(worker,code);assert.throws(()=>checkMediaTranslationBoundary(temp),/i18n/);
     }
    }finally{writeFileSync(worker,'export {};');}
@@ -157,7 +197,7 @@ test('media architecture negative fixtures reject missing roots and thumbnail de
    finally{writeFileSync(worker,'export {};');}
   });
   await t.test('type-only imports are outside the runtime graph',()=>{
-   writeFileSync(worker,"import type {Message} from '../i18n.ts'; import {type Message2} from '../i18n.ts';");
+   writeFileSync(worker,"import type {Message} from '../i18n.ts'; export type {Message2} from '../i18n.ts';");
    checkMediaTranslationBoundary(temp);
   });
  }finally{rmSync(temp,{recursive:true});}

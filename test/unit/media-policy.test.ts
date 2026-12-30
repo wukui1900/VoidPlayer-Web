@@ -51,6 +51,29 @@ function plan(overrides:Partial<MediaOpenPlan>):MediaOpenPlan {
   return {meta:{name:'clip',size:1,lastModified:0},input:{file:new Blob(['x'])},reference:false,softwareOnly:false,depth:2,
     native:async()=>source().value,software:async()=>source('ffmpeg-wasm').value,...overrides};
 }
+test('unclassified failures keep their identity and cannot start software fallback', async () => {
+  for (const error of [new TypeError('fetch interrupted'), new Error('internal defect'), { stage: 'decode' }]) {
+    let opens = 0;
+    await assert.rejects(openMediaPlan(plan({
+      native: async () => { throw error; },
+      software: async () => { opens++; return source('ffmpeg-wasm').value; },
+    })), cause => cause === error);
+    assert.equal(opens, 0);
+  }
+});
+
+test('a failed reference witness is not opened twice by the outer media plan', async () => {
+  const native = source(), failure = new MediaOpenError('decode', 'no witness');
+  let opens = 0;
+  await assert.rejects(openMediaPlan(plan({
+    reference: true,
+    native: async () => native.value,
+    software: async () => { opens++; throw failure; },
+  })), cause => cause === failure);
+  assert.equal(opens, 1);
+  assert.equal(native.disposed(), 1);
+});
+
 test('all adapter plans share preference and stage-based fallback, without an input/resource retry',async()=>{
   for(const stage of ['input','resource','container','codec','decode'] as const){
     let software=0;const error=new MediaOpenError(stage,'probe failure');
@@ -99,21 +122,23 @@ test('a cancelled open releases a late source exactly once and never selects ano
 
 test('URL opening captures decoder preference before asynchronous metadata and container reads',async()=>{
   const {openMediaFromUrl}=await import('../../src/media/source.ts');
-  const {getColorMode,getReferenceDecode,setColorMode,setReferenceDecode}=await import('../../src/media/policy/color-mode.ts');
-  const savedFetch=globalThis.fetch,mode=getColorMode(),decode=getReferenceDecode();
+  const savedFetch=globalThis.fetch;
   let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);let admittedDepth=0;
   const selected=source('ffmpeg-wasm');
   selected.value.reconfigureColorMode=async(next,preference)=>{assert.equal(next,'reference');admittedDepth=preference.depth;};
   try {
-    setColorMode('reference');setReferenceDecode({decoder:'software',depth:8});
+    const configuration = { colorMode: 'reference', referenceDecode: { decoder: 'software', depth: 8 } } as const;
     globalThis.fetch=async(_url,init)=>{
       if(init?.method==='HEAD'){await gate;return new Response(null,{headers:{'content-length':'9'}});}
       return new Response(new Uint8Array([70,76,86,1,1,0,0,0,9]),{status:206,headers:{'content-range':'bytes 0-8/9'}});
     };
-    const opening=openMediaFromUrl('https://example.invalid/renamed.bin',{name:'renamed.bin',size:0,lastModified:0},async()=>selected.value);
-    setColorMode('browser');setReferenceDecode({decoder:'hardware',depth:1});release();
+    const opening=openMediaFromUrl('https://example.invalid/renamed.bin',{name:'renamed.bin',size:0,lastModified:0},async()=>selected.value,
+      undefined, undefined, undefined, configuration);
+    Object.assign(configuration, { colorMode: 'browser' });
+    Object.assign(configuration.referenceDecode, { decoder: 'hardware', depth: 1 });
+    release();
     assert.equal(await opening,selected.value);assert.equal(admittedDepth,8);
-  } finally {release();globalThis.fetch=savedFetch;setColorMode(mode);setReferenceDecode(decode);selected.value.dispose();}
+  } finally {release();globalThis.fetch=savedFetch;selected.value.dispose();}
 });
 
 for (const cancelled of [false, true]) for (const admission of ['admitReference','reconfigureColorMode'] as const)

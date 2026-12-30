@@ -1,3 +1,4 @@
+import { javascriptNotices } from './tools/release/notices.mjs';
 import {selectReleaseSources} from './tools/release/source-files.mjs';
 import { normalizeReleasePermissions, verifyReleaseArchivePermissions } from './tools/release/permissions.mjs';
 import { verifyFrontendBuild } from '../server/frontend-releases.ts';
@@ -20,7 +21,7 @@ const bun = process.env.BUN_BIN || 'bun';
 const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
 const bunVersion = (await readFile(path.join(root, '.bun-version'), 'utf8')).trim();
 if (execFileSync(bun, ['--version'], { encoding: 'utf8' }).trim() !== bunVersion) throw new Error(`构建需要 Bun ${bunVersion}，用 BUN_BIN 指定该版本。`);
-const required = ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'static-assets.json', 'index.html', 'admin/index.html', 'theme-init.js', 'startup-guard.js', 'licenses/voidplayer-web.txt', 'licenses/mediabunny.txt', 'licenses/phosphor-icons.txt', webSrLicenseFile, webSrProvenanceFile, 'vendor/voidplayer-core/voidplayer-core.js', 'vendor/voidplayer-core/voidplayer-core.wasm', 'vendor/voidplayer-core/voidplayer-core-mt.js', 'vendor/voidplayer-core/voidplayer-core-mt.wasm', 'vendor/voidplayer-core/LICENSES/COPYING.LGPLv2.1', 'vendor/voidplayer-core/LICENSES/dav1d-COPYING', 'vendor/voidplayer-analysis/voidplayer-analysis.js', 'vendor/voidplayer-analysis/voidplayer-analysis.wasm', 'vendor/voidplayer-analysis/manifest.json', 'vendor/voidplayer-analysis/provenance.json', 'vendor/voidplayer-analysis/LICENSE'];
+const required = ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'static-assets.json', 'index.html', 'admin/index.html', 'theme-init.js', 'startup-guard.js', 'licenses/voidplayer-web.txt', 'licenses/mediabunny.txt', 'licenses/phosphor-icons.txt', 'licenses/javascript.txt', webSrLicenseFile, webSrProvenanceFile, 'vendor/voidplayer-core/voidplayer-core.js', 'vendor/voidplayer-core/voidplayer-core.wasm', 'vendor/voidplayer-core/voidplayer-core-mt.js', 'vendor/voidplayer-core/voidplayer-core-mt.wasm', 'vendor/voidplayer-core/LICENSES/COPYING.LGPLv2.1', 'vendor/voidplayer-core/LICENSES/dav1d-COPYING', 'vendor/voidplayer-analysis/voidplayer-analysis.js', 'vendor/voidplayer-analysis/voidplayer-analysis.wasm', 'vendor/voidplayer-analysis/manifest.json', 'vendor/voidplayer-analysis/provenance.json', 'vendor/voidplayer-analysis/LICENSE'];
 for (const name of required) if (!(await stat(path.join(root, 'dist', name)).catch(() => null))?.isFile()) throw new Error(`发布包缺少 ${name}；请先同步解码器并构建。`);
 await verifyStaticAssets(path.join(root, 'dist'));
 await verifyFrontendBuild(path.join(root, 'dist'));
@@ -40,7 +41,9 @@ const out = path.join(root, 'artifacts', name);
 await mkdir(path.dirname(out), { recursive: true });
 await mkdir(out); // Never silently mix a previous package with a new build.
 const executable = target.includes('windows') ? 'voidplayer.exe' : 'voidplayer';
-execFileSync(bun, ['build', '--root', 'server', 'server/standalone.ts', 'server/frame-index-worker.ts', 'server/frame-index-build-worker.ts', 'server/thumbnail-worker.ts', 'server/analysis/bitstream/worker.ts', '--compile', `--target=${target}`, '--minify', '--sourcemap', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig', '--define', 'VOIDPLAYER_COMPILED=true', '--define', `VOIDPLAYER_VERSION=${JSON.stringify(version)}`, '--define', `VOIDPLAYER_REVISION=${JSON.stringify(revision + (dirty ? '-dirty' : ''))}`, '--outfile', path.join(out, executable)], { cwd: root, stdio: 'inherit' });
+// Bun 1.5 --trim strips unused Bun/Node APIs from the embedded runtime while
+// keeping the full JIT/WASM compiler so decoding and analysis stay at full speed.
+execFileSync(bun, ['build', '--root', 'server', 'server/standalone.ts', 'server/frame-index-worker.ts', 'server/frame-index-build-worker.ts', 'server/thumbnail-worker.ts', 'server/analysis/bitstream/worker.ts', '--compile', '--trim', `--target=${target}`, '--minify', '--sourcemap', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig', '--define', 'VOIDPLAYER_COMPILED=true', '--define', `VOIDPLAYER_VERSION=${JSON.stringify(version)}`, '--define', `VOIDPLAYER_REVISION=${JSON.stringify(revision + (dirty ? '-dirty' : ''))}`, '--outfile', path.join(out, executable)], { cwd: root, stdio: 'inherit' });
 await cp(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
 await verifyFrontendBuild(path.join(out, 'dist'));
 const packagedFrontend = JSON.parse(await readFile(path.join(out, 'dist/build-info.json'), 'utf8'));
@@ -54,17 +57,7 @@ await writeFile(path.join(out, 'README.md'), (await readFile(path.join(root, 'de
 await mkdir(path.join(out, 'deploy/licenses'), { recursive: true });
 for (const file of ['README.md', 'standalone.md', 'operations.md', 'admin.md']) await cp(path.join(root, 'deploy', file), path.join(out, 'deploy', file));
 await cp(path.join(root, `deploy/licenses/Bun-${bunVersion}.md`), path.join(out, `deploy/licenses/Bun-${bunVersion}.md`));
-const lock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
-let notices = '';
-for (const [directory, dependency] of Object.entries(lock.packages)) {
-  if (!directory || dependency.dev) continue;
-  const entries = await readdir(path.join(root, directory));
-  const licenses = entries.filter(name => /^(licen[cs]e(?:\..*)?|copyrightnotice\.txt)$/i.test(name));
-  if (!licenses.length) throw new Error(`Missing dependency license: ${directory}`);
-  notices += `\n${directory} ${dependency.version}\n${'='.repeat(60)}\n`;
-  for (const license of licenses) notices += await readFile(path.join(root, directory, license), 'utf8') + '\n';
-}
-await writeFile(path.join(out, 'deploy/licenses/javascript.txt'), notices);
+await writeFile(path.join(out, 'deploy/licenses/javascript.txt'), await javascriptNotices(root, { server: true }));
 await writeFile(path.join(out, 'voidplayer.config.example.json'), JSON.stringify({ mediaRoots: [{ id: 'media', name: '媒体库', path: '/absolute/path/to/media' }], host: '127.0.0.1', port: 5180, allowLocalReveal: false, indexTtlMs: 1800000, indexWatch: true, analysisConcurrency: 8, analysisDecoder: { threads: 1, contexts: 1 } }, null, 2) + '\n');
 // Include the exact application sources needed to rebuild with a different runtime.
 // Explicit paths and Git's excludes keep media, local settings, credentials and logs out.

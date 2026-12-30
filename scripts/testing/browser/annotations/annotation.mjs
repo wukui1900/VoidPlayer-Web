@@ -5,13 +5,43 @@ await withBrowserFixture({ caseName: 'annotation', engine: name, pageOptions: {"
 
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await ready();
-  
+  let releaseEditor;
+  const editorGate = new Promise(resolve => { releaseEditor = resolve; });
+  await page.route('**/assets/drawing-editor-*.js', async route => { await editorGate; await route.continue(); });
+
   await page.evaluate(async () => {
     const tool = n => window.voidPlayer.tools.find(t => t.name === n);
     const lib = await tool('list_library').execute({});
     await tool('load_library_item').execute({ id: lib.entries.find(e => e.name === 'ci_h264_smoke.mp4').id, slot: 'A' });
   });
+  const image = await page.locator('#image-A').boundingBox();
+  const firstPoint = fraction => [image.x + fraction * image.width, image.y + fraction * image.height];
+  try {
+    await page.locator('#toggle-annotations').click();
+    assert.equal(await page.locator('#toggle-annotations').getAttribute('aria-busy'), 'true');
+    await page.evaluate(() => window.voidPlayer.step(1));
+    assert.ok(await page.evaluate(() => window.voidPlayer.getState().tracks[0].frame.ptsUs > 0));
+    assert.equal(await page.locator('#toggle-annotations').getAttribute('aria-busy'), null, 'a new frame cancels the waiting editor');
+    await page.evaluate(() => window.voidPlayer.step(-1));
+    await page.mouse.move(...firstPoint(.3));
+    await page.mouse.down();
+    await page.mouse.move(...firstPoint(.45), { steps: 3 });
+    await page.mouse.move(...firstPoint(.6));
+    await page.mouse.up();
+    assert.equal(await page.locator('#toggle-annotations').getAttribute('aria-busy'), 'true');
+    assert.equal(await page.locator('#annotation-toolbar').isVisible(), false);
+  } finally { releaseEditor(); }
+  await page.waitForFunction(() => window.voidPlayer.getState().marks.length === 1);
+  const coldRect = await page.evaluate(() => window.voidPlayer.getState().marks[0].drawings[0]);
+  assert.equal(coldRect.tool, 'rect');
+  for (const [index, point] of coldRect.points.entries()) {
+    const target = index ? .6 : .3;
+    assert.ok(Math.abs(point.x - target) < .01 && Math.abs(point.y - target) < .01, JSON.stringify(coldRect));
+  }
+  await page.locator('#drawing-undo').click();
+  await page.locator('#mark-close').click();
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); }); await page.keyboard.press('n');
+  await page.locator('#drawing-A').waitFor({ state: 'visible' });
   const box = await page.locator('#drawing-A').boundingBox();
   const point = (x, y) => [box.x + box.width * x, box.y + box.height * y];
   async function drag(a, b) { await page.mouse.move(...point(...a)); await page.mouse.down(); await page.mouse.move(...point(...b), { steps: 12 }); await page.mouse.up(); }
@@ -98,7 +128,16 @@ await withBrowserFixture({ caseName: 'annotation', engine: name, pageOptions: {"
   await page.locator('[data-drawing-tool=rect]').click();
   const textShape = page.locator('#drawing-A foreignObject .annotation-text'); await textShape.dblclick();
   await page.getByRole('textbox', { name: '画面文字' }).fill('改过的文字');
-  await page.locator('[data-drawing-tool=pen]').click(); await drag([.15,.65],[.65,.65]);
+  await page.locator('[data-drawing-tool=pen]').click();
+  await page.mouse.move(...point(.15,.65)); await page.mouse.down();
+  const strokes = page.locator('#drawing-A path.annotation-object');
+  const stroke = await strokes.last().elementHandle();
+  const previous = await stroke.getAttribute('d');
+  await page.mouse.move(...point(.65,.65), { steps: 12 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.ok(await stroke.evaluate(el => el.isConnected), 'freehand movement updates the active path in place');
+  assert.notEqual(await stroke.getAttribute('d'), previous);
+  await page.mouse.up();
   await page.locator('[data-drawing-tool=eraser]').click(); await drag([.4,.6],[.4,.7]);
   const erased = (await state()).marks.flatMap(m => m.drawings).filter(d => d.tool === 'pen');
   assert.equal(erased.length, 2, 'eraser splits a stroke instead of painting video pixels');

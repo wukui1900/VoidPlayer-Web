@@ -34,6 +34,9 @@ for (const shared of [true, false]) test(`local FFmpeg containers preserve exact
   const source = await openFFmpegMedia(file, {glueURL:new URL('voidplayer-core.js',core).href,
     wasmBinary:await readFile(new URL('voidplayer-core.wasm',core))});
   try {
+    assert.equal(source.info.opportunisticAudio, undefined, 'AVI must not claim support for the JS packet audio parser');
+    assert.equal(source.requestCachedAudio, undefined);
+    assert.equal(source.requestCachedMetadata, undefined);
     assert.equal(reads.length > 0, shared, 'shared IO reads the original File outside the synchronous decoder worker');
     assert.ok(reads.every(bytes => bytes <= 256 * 1024), 'opening retains demand-only bounded IO');
     const positions = [0,1,30,59,0], oracle = nativeFrames(path, [...new Set(positions)], 'yuv422p', 320*180*2);
@@ -78,6 +81,8 @@ for (const backend of ['packet', 'container'] as const) test(`${backend}: releas
       source = await openFFmpegContainerFromUrl(url, { name: file.name, size: file.size, lastModified: file.lastModified }, deps);
     }
     await source.ensureIndexed?.();
+    assert.equal(source.info.opportunisticAudio, backend === 'packet' ? 'cached-container' : undefined,
+      'software decoding preserves the audio capability of each demuxer');
     assert.equal(source.info.decoderThreads, 1);
     const first = await source.frameAt(0), hash = visiblePixelHash(first.description, first.pixels!);
     const originalId = source.info.id, originalIndex = source.info.indexSource;
@@ -219,12 +224,17 @@ test('WASM fallback handles an MPEG-2 TS sample through the finite JS PES adapte
     assert.equal(source.info.codec, 'mpeg2video');
     assert.equal(source.info.width, 1280); assert.equal(source.info.height, 720);
     assert.equal(source.info.firstPtsUs, 316667);
-    assert.ok(Math.abs(source.info.durationUs - 10000000) <= 100);
     const first = await source.frameAt(0);
-    assert.equal(first.ptsUs, 0); assert.equal(first.sourcePtsUs, 316667);
+    try { assert.equal(first.ptsUs, 0); assert.equal(first.sourcePtsUs, 316667); }
+    finally { first.close(); }
+    // The first TS picture can precede EOF. Check full duration only once the scan finishes.
+    await source.ensureIndexed!();
+    assert.equal(source.info.indexState, 'complete');
+    assert.ok(Math.abs(source.info.durationUs - 10000000) <= 100);
     const after = await source.framesAfter(0, 2);
     assert.equal(after.length, 2);
     assert.ok(Math.abs(after[0].ptsUs - 16667) <= 2 && Math.abs(after[1].ptsUs - 33333) <= 2);
+    after.forEach(frame => frame.close());
     assert.ok(source.framesFollowing, 'actual FFmpeg source supplies strict playback successors');
     const stream=source.framesFollowing!(0),sequence:number[]=[];
     for(let i=0;i<3;i++){const next=await stream.next();assert.equal(next.done,false);sequence.push(next.value!.ptsUs);next.value!.close();}
@@ -238,6 +248,7 @@ test('WASM fallback handles an MPEG-2 TS sample through the finite JS PES adapte
     const back = await source.frameAt(0);
     assert.equal(back.ptsUs, 0);
     assert.ok(late.ptsUs > 4999000 && late.ptsUs <= 5000000);
+    late.close(); back.close();
   } finally { source.dispose(); }
 });
 

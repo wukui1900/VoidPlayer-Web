@@ -21,10 +21,21 @@ export function checkHygiene(source, lines) {
 }
 export async function checkFiles({ root = repositoryRoot, base = 'HEAD', files = [] } = {}) {
   const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' });
-  const revision = git(['rev-parse', '--verify', `${base}^{commit}`]).trim();
+  // A first push has a zero before ID. A rewritten ref can also have a full
+  // before ID absent from a fresh clone. Check the whole tree in either case.
+  let revision = null;
+  if (!/^(?:0{40}|0{64})$/.test(base)) {
+    try { revision = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]).trim(); }
+    catch (error) {
+      if (error.status !== 1 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(base)) throw error;
+      console.warn(`Base commit ${base} is unavailable. Checking all tracked lines.`);
+    }
+  }
+  const initial = !revision;
   // Compare the base directly with the working tree so committed, staged and
   // unstaged insertions share the same final line coordinates.
-  const changed = git(['diff', '--name-only', '--diff-filter=ACMR', '-z', revision]).split('\0').filter(Boolean);
+  const changed = git(initial ? ['ls-files', '--cached', '-z']
+    : ['diff', '--name-only', '--diff-filter=ACMR', '-z', revision]).split('\0').filter(Boolean);
   const added = git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
   const whole = new Set([...added, ...files]);
   const selected = [...new Set([...changed, ...whole])].filter(codeFile).sort();
@@ -36,7 +47,7 @@ export async function checkFiles({ root = repositoryRoot, base = 'HEAD', files =
     let source;
     try { source = await readFile(target, 'utf8'); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     const lines = new Set();
-    if (whole.has(file)) source.split('\n').forEach((_, index) => lines.add(index + 1));
+    if (initial || whole.has(file)) source.split('\n').forEach((_, index) => lines.add(index + 1));
     else {
       const patch = git(['diff', '--no-ext-diff', '--no-color', '--unified=0', revision, '--', file]);
       for (const match of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {

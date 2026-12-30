@@ -1,3 +1,5 @@
+import { blockCursor } from '../../../../shared/analysis/bitstream/block-records.ts';
+import { blockPaint } from './block-paint.ts';
 import { overlayMode } from '../../../../shared/analysis/bitstream/vvc-overlay.ts';
 import { overlayDevice } from '../../../presentation/webgpu-presenter.ts';
 import { createGpuFill } from './gpu-fill.mjs';
@@ -165,7 +167,7 @@ export function createAnalysisOverlay(
     const applied = ctuLayer?.picture === pictureId(result.picture) ? ctuLayer : undefined;
     const layer = applied?.layer;
     const size = layer?.size ?? pictureCtuSize(result, result.containerHeader?.parameterSets ? undefined :
-      session.getState().tracks.find(t => t.slot === slot)?.codecFeatures);
+      session.getViewState().tracks.find(t => t.slot === slot)?.codecFeatures);
     const device = fill === 'modes' && !highlight && result.blocks.length >= 2048 &&
       result.blocks.length <= 524288 ? overlayDevice(source) : undefined;
     if (device && gpu?.device !== device) {
@@ -174,9 +176,9 @@ export function createAnalysisOverlay(
     }
     const batch = device ? gpu : undefined;
     batch?.begin(result.blocks.length, width, height, g.dpr);
-    let blockIndex = 0;
-    for (const b of result.blocks) {
-      const idx = blockIndex++;
+    const paint = blockPaint(ctx, g.dpr), read = blockCursor(result.blocks);
+    for (let idx = 0; idx < result.blocks.length; idx++) {
+      const b = read(idx);
       const a = codedToViewport(b.x, b.y, token, g),
         z = codedToViewport(b.x + b.width, b.y + b.height, token, g),
         x = Math.min(a.x, z.x),
@@ -205,10 +207,7 @@ export function createAnalysisOverlay(
           if (!color) { color = blockColor(fill, key); colors.set(key, color); }
           if (color !== 'transparent') {
             if (batch) batch.add(x, y, w, h, color);
-            else {
-              ctx.fillStyle = color;
-              ctx.fillRect(x, y, w, h);
-            }
+            else paint.fill(color, x, y, w, h);
           }
         }
       }
@@ -219,6 +218,7 @@ export function createAnalysisOverlay(
         textLabels.push({ text, x: x + w/2, y: y + h/2, scale });
       }
     }
+    paint.flush();
     batch?.paint(ctx);
     canvas.dataset.renderer = batch ? 'webgpu' : 'canvas';
     if (boundaries) ctx.stroke();
@@ -297,9 +297,9 @@ export function createAnalysisOverlay(
       // demand so moving over dense partitions does not scan the frame.
       const columns = result.width / 4;
       const cells = new Uint32Array(columns * result.height / 4);
-      let id = 0;
-      for (const b of result.blocks) {
-        id++;
+      const read = blockCursor(result.blocks);
+      for (let id = 1; id <= result.blocks.length; id++) {
+        const b = read(id - 1);
         for (let row = b.y / 4; row < (b.y + b.height) / 4; row++) {
           const left = row * columns + b.x / 4;
           cells.fill(id, left, left + b.width / 4);

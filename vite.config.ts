@@ -1,3 +1,5 @@
+import { buildProfilePlugin } from './scripts/testing/build-profile.mjs';
+import { javascriptNotices } from './scripts/tools/release/notices.mjs';
 import { FRONTEND_ENTRIES, FRONTEND_HTML_INPUTS } from './scripts/frontend-entries.mjs';
 import { isPlayerAsset, writePlayerWorker } from './scripts/pwa/build.mjs';
 import { prepareStaticAssets, verifyStaticAssets } from './scripts/static-assets.mjs';
@@ -51,7 +53,6 @@ async function buildInfo() {
   }
   return { ...identity, buildId, coreAssetDigests, builtAt: new Date().toISOString(), sourceDigest: hash.digest('hex'), wasmDigests };
 }
-let playerAssets: string[] = [];
 let outputDirectory = resolve(import.meta.dirname, 'dist');
 let productionBuildInfo: ReturnType<typeof buildInfo> | undefined;
 const transformBuildInfo = async (_code: string, id: string) => {
@@ -64,9 +65,9 @@ export default defineConfig(({ mode }) => {
   return {
   // Vite builds Worker entrypoints in a separate plugin pipeline. Their WASM
   // URLs must use the same content versions as the main-thread glue URLs.
-  worker: { plugins: () => [{ name: 'voidplayer-worker-build-evidence', transform: transformBuildInfo }] },
+  worker: { plugins: () => [buildProfilePlugin(import.meta.dirname, sites), { name: 'voidplayer-worker-build-evidence', transform: transformBuildInfo }] },
   build: { rollupOptions: { input: Object.fromEntries(Object.entries(entries).map(([name,file]) => [name,resolve(import.meta.dirname,file)])) } },
-  plugins: [{ name: 'voidplayer-i18n-catalog-url', enforce: 'pre',
+  plugins: [buildProfilePlugin(import.meta.dirname, sites), { name: 'voidplayer-i18n-catalog-url', enforce: 'pre',
     configResolved(config) {
       buildCatalog = config.command === 'build';
       outputDirectory = resolve(config.root, config.build.outDir);
@@ -98,6 +99,18 @@ export default defineConfig(({ mode }) => {
       return html.replace(/(href="[^"?]*\/)(favicon\.(?:ico|svg))\?no-inline"/g, (_match, prefix, file) => {
         const version = createHash('sha256').update(readFileSync(resolve(publicDirectory, file))).digest('hex').slice(0, 16);
         return `${prefix}${file}?no-inline&v=${version}"`;
+      });
+    },
+  }, {
+    name: 'voidplayer-dev-notices',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split('?')[0] !== '/licenses/javascript.txt' || !['GET', 'HEAD'].includes(request.method ?? '')) return next();
+        void javascriptNotices(import.meta.dirname).then(text => {
+          response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          response.end(text);
+        }).catch(next);
       });
     },
   }, {
@@ -142,11 +155,14 @@ export default defineConfig(({ mode }) => {
         { tag: 'script', attrs: { 'data-startup-preload': '' }, injectTo: 'head',
         children: `if(globalThis.isSecureContext&&location.pathname!=='/connection'){for(const href of ${JSON.stringify(urls)}){const link=document.createElement('link');link.rel='modulepreload';link.crossOrigin='anonymous';link.href=href;document.head.append(link);}}` }];
     } },
-    generateBundle(_options, bundle) {
-      playerAssets = Object.keys(bundle).filter(isPlayerAsset);
+    async generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'licenses/javascript.txt', source: await javascriptNotices(import.meta.dirname) });
     },
-    async writeBundle() {
+    async writeBundle(_options, bundle) {
       if (!productionBuildInfo) return;
+      // CSS extraction can remove style-only JS chunks late in generateBundle.
+      // Hash only the final outputs, keeping missing files a hard failure.
+      const playerAssets = Object.keys(bundle).filter(isPlayerAsset);
       // Classic bootstrap scripts run before the module graph. Pin them to the HTML that selected them.
       for (const file of ['theme-init.js', 'startup-guard.js']) {
         const bytes = await readFile(resolve(outputDirectory, file));

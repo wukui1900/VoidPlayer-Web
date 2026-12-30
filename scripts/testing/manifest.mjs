@@ -25,11 +25,8 @@ export function validateManifest(manifest = testManifest, root = repositoryRoot)
     if (!/^(scripts|test)\//.test(row.script) || row.script.split('/').includes('..')) fail(`${row.id}: unsafe script path`);
     if (!/^[a-z0-9][a-z0-9-]*$/.test(row.id) || ids.has(row.id)) fail(`Invalid or duplicate ID: ${row.id}`);
     ids.add(row.id); registered.add(row.script);
-    if(row.retiredAlias!==undefined){
-      const file=path.join(root,'docs/evidence/retired-test-entrypoints.json');
-      const retired=existsSync(file)?JSON.parse(readFileSync(file,'utf8')).aliases:[];
-      if(row.retiredAlias!==true||!row.implementation||existsSync(path.join(root,row.script))||!retired.some(entry=>entry.script===row.script&&entry.implementation===row.implementation&&entry.caseIds.includes(row.id)))fail(`${row.id}: invalid retired alias record`);
-    }else if (!existsSync(path.join(root, row.script))) fail(`Dangling script: ${row.script}`);
+    if ('retiredAlias' in row) fail(row.id + ': use the canonical script path');
+    if (!existsSync(path.join(root, row.script))) fail(`Dangling script: ${row.script}`);
     if (row.implementation !== undefined) {
       if (typeof row.implementation !== 'string' || !/^(scripts\/testing\/browser|scripts\/tools\/(development|fixtures|diagnostics|perf|release)|test\/(unit|contract|media))\//.test(row.implementation) || row.implementation.split('/').includes('..')) {
         fail(`${row.id}: unsafe implementation path`);
@@ -45,6 +42,8 @@ export function validateManifest(manifest = testManifest, root = repositoryRoot)
     if (row.kind !== 'regression' && (!row.restrictions?.length || row.required)) fail(`${row.id}: tool exception needs a reason and required=false`);
     for (const suite of row.suites) if (!manifest.suites.includes(suite)) fail(`${row.id}: unknown suite ${suite}`);
     for (const engine of row.engines) if (!engines.has(engine)) fail(`${row.id}: unknown engine ${engine}`);
+    if (row.engineArgument !== undefined && (row.engineArgument !== true || row.engines.length < 2
+      || !row.engines.every(engine => ['chromium', 'webkit'].includes(engine)))) fail(`${row.id}: invalid engine argument`);
     if (row.npmAliases !== undefined) {
       if (!Array.isArray(row.npmAliases)) fail(`${row.id}: invalid npm aliases`);
       else for (const binding of row.npmAliases) {
@@ -98,26 +97,26 @@ export function validateManifest(manifest = testManifest, root = repositoryRoot)
   for (const row of manifest.cases.filter(row => row.suites.includes('ci-node-media'))) {
     if (!row.suites.includes('unit')) fail(`${row.id}: media CI partition must belong to unit`);
   }
-  // These are domain partitions, not hash shards or timing-based selection.
-  // Every complete media Node case has one owner, on the same supported hosts.
-  const partitions = manifest.ciNodeMediaShards ?? [];
-  const media = manifest.cases.filter(row => row.suites.includes('ci-node-media'));
-  if (media.length && (!Array.isArray(partitions) || partitions.length !== 3
-    || new Set(partitions).size !== 3 || partitions.some(name => !/^[a-z][a-z-]*$/.test(name)))) {
-    fail('Media Node CI requires exactly three distinct domain partitions');
-  } else {
-    for (const name of partitions) {
-      const suite = `ci-node-media-${name}`;
-      if (!manifest.suites.includes(suite) || !manifest.cases.some(row => row.suites.includes(suite))) fail(`${suite}: missing or empty partition`);
+  // Preserve each local umbrella. Every row runs once across its CI domains.
+  function validatePartitions(parent, partitions, count) {
+    if (!manifest.cases.some(row => row.suites.includes(parent)) && !partitions) return;
+    if (!Array.isArray(partitions) || partitions.length !== count || new Set(partitions).size !== count
+      || partitions.some(name => !/^[a-z][a-z-]*$/.test(name))) {
+      fail(parent + ': invalid domain partitions');
+      return;
+    }
+    const suites = new Set(partitions.map(name => parent + '-' + name));
+    for (const suite of suites) {
+      if (!manifest.suites.includes(suite) || !manifest.cases.some(row => row.suites.includes(suite))) fail(suite + ': missing or empty partition');
     }
     for (const row of manifest.cases) {
-      const owned = partitions.filter(name => row.suites.includes(`ci-node-media-${name}`));
-      if (row.suites.includes('ci-node-media') ? owned.length !== 1 : owned.length !== 0)
-        fail(`${row.id}: media Node case needs exactly one domain partition, and partitions may not select other cases`);
-      if (row.suites.some(suite => suite.startsWith('ci-node-media-') && !partitions.includes(suite.slice('ci-node-media-'.length))))
-        fail(`${row.id}: undeclared media Node partition`);
+      const owned = row.suites.filter(suite => suite.startsWith(parent + '-'));
+      if (owned.some(suite => !suites.has(suite))) fail(row.id + ': undeclared ' + parent + ' partition');
+      if (owned.length !== (row.suites.includes(parent) ? 1 : 0)) fail(row.id + ': invalid ' + parent + ' partition ownership');
     }
   }
+  validatePartitions('ci-node-media', manifest.ciNodeMediaShards, 3);
+  validatePartitions('ci-pr-browser', manifest.ciPrBrowserShards, 2);
   function inspect(directory, category) {
     for (const entry of readdirSync(path.join(root, directory), { withFileTypes: true })) {
       const relative = `${directory}/${entry.name}`;
@@ -189,7 +188,11 @@ export function selectCases({ suite, caseIds = [], alias, caseArguments = [], en
     const reason = !row.platforms.includes(platform) ? `platform ${platform} outside ${row.platforms.join('/')}`
       : engine && !row.engines.includes(engine) ? `engine ${engine} outside ${row.engines.join('/')}`
       : input && !row.inputs.includes(input) ? `input ${input} outside ${row.inputs.join('/')}` : null;
-    if (reason) excluded.push({ id: row.id, reason }); else selected.push(caseArguments.length ? { ...row, command: [...row.command, ...caseArguments], executionScope: 'filtered' } : row);
+    if (reason) excluded.push({ id: row.id, reason });
+    else {
+      const scoped = engine && row.engineArgument ? { ...row, command: [...row.command, engine], engines: [engine] } : row;
+      selected.push(caseArguments.length ? { ...scoped, command: [...scoped.command, ...caseArguments], executionScope: 'filtered' } : scoped);
+    }
   }
   return { selected, excluded };
 }

@@ -9,16 +9,34 @@ export type LogDocument = {
 };
 export type LogSummary = Pick<LogDocument, 'sessionId' | 'startedAt' | 'updatedAt' | 'droppedEvents'> & { events: number };
 export const logSummary = (d: LogDocument): LogSummary => ({ sessionId: d.sessionId, startedAt: d.startedAt, updatedAt: d.updatedAt, droppedEvents: d.droppedEvents, events: d.events.length });
-export interface LogStorage { save(document: LogDocument): Promise<void>; list(): Promise<LogDocument[]>; summaries?(): Promise<LogSummary[]>; get?(id: string): Promise<LogDocument | undefined>; }
+export interface LogStorage {
+  save(document: LogDocument): Promise<void>;
+  // Opt in only for trusted sinks that never mutate event objects or environment data.
+  saveCurrent?(document: Readonly<LogDocument>): Promise<void>;
+  finishCurrent?(document?: Readonly<LogDocument>): Promise<void> | undefined;
+  list(): Promise<LogDocument[]>;
+  summaries?(): Promise<LogSummary[]>;
+  get?(id: string): Promise<LogDocument | undefined>;
+  close?(): void;
+}
 export type LogQuery = { sinceSeq?: number; level?: LogLevel; limit?: number; sessionId?: string };
 const rank = { debug: 0, info: 1, warn: 2, error: 3 };
+
+// Older UI events used a generic "value" field for the one-use pairing input.
+// Scrub those events on export as well, without modifying the stored archive.
+function withoutPairingValue(data: object) {
+  if (!('control' in data) || data.control !== 'page-bridge-code' || !('value' in data)) return data;
+  const { value: _value, ...safe } = data;
+  return safe;
+}
 
 // Payloads are bounded, detached JSON. Never store note bodies or file contents.
 export function logData(value: unknown): unknown {
   const seen = new WeakSet<object>();
   let budget = 4096;
   const visit = (v: unknown, depth = 0, key = ''): unknown => {
-    if (/^(text|note|password|token|secret|authorization)$/i.test(key)) return { omitted: true, length: typeof v === 'string' ? v.length : undefined };
+    if (/^(password|token|secret|authorization|pairingCode|documentToken|accessToken|refreshToken|grantToken)$/i.test(key)) return { omitted: true };
+    if (/^(text|note)$/i.test(key)) return { omitted: true, length: typeof v === 'string' ? v.length : undefined };
     if (budget <= 0 || depth > 4) return '[truncated]';
     budget -= 8;
     if (typeof v === 'string') { const result = v.slice(0, Math.min(budget, 800)); budget -= result.length; return result; }
@@ -32,7 +50,8 @@ export function logData(value: unknown): unknown {
     if (typeof File !== 'undefined' && v instanceof File) return visit({ name: v.name, size: v.size, type: v.type, lastModified: v.lastModified }, depth + 1);
     if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) return { byteLength: v.byteLength, omitted: true };
     if (Array.isArray(v)) return v.slice(0, 20).map(item => visit(item, depth + 1));
-    return Object.fromEntries(Object.entries(v).slice(0, 20).map(([k, x]) => [k.slice(0, 80), visit(x, depth + 1, k)]));
+    const safe = withoutPairingValue(v);
+    return Object.fromEntries(Object.entries(safe).slice(0, 20).map(([k, x]) => [k.slice(0, 80), visit(x, depth + 1, k)]));
   };
   try { const result = visit(value); const json = JSON.stringify(result); return json.length > 8192 ? { truncated: true, preview: json.slice(0, 4096) } : result; } catch { return '[unreadable payload]'; }
 }
@@ -83,7 +102,7 @@ export class SessionLog {
     this.dirty = true;
     if (this.storage) {
       this.storageState = 'pending';
-      this.timer ??= setTimeout(() => { this.timer = undefined; void this.flush(); }, 250);
+      this.timer ??= setTimeout(() => { this.timer = undefined; void this.flush(); }, 1000);
     }
     this.notify();
   }
@@ -101,10 +120,14 @@ export class SessionLog {
     // blocked IndexedDB write must not grow a chain of pending closures.
     if (this.writes) return this.writes;
     this.writes = (async () => {
-      while (this.dirty) {
-        const document = this.snapshot(); this.dirty = false;
+      while (this.storage && this.dirty) {
+        const storage = this.storage;
+        this.dirty = false;
         try {
-          await this.storage!.save(document);
+          if (storage.saveCurrent) {
+            // Appends replace neither event payloads nor metadata. Only the array mutates.
+            await storage.saveCurrent({ ...this.document, events: this.document.events.slice() });
+          } else await storage.save(this.snapshot());
           this.storageState = this.dirty ? 'pending' : 'saved'; this.storageError = null;
         } catch (error) {
           this.dirty = true; this.storageState = 'failed';
@@ -119,7 +142,31 @@ export class SessionLog {
   async summaries() { return this.storage?.summaries ? this.storage.summaries() : (await this.archives()).map(logSummary); }
   async archive(id: string) { return this.storage?.get ? this.storage.get(id) : (await this.archives()).find(d => d.sessionId === id); }
   async archives() { return this.storage ? this.storage.list() : []; }
-  dispose() { clearTimeout(this.timer); this.listeners.clear(); return this.flush(); }
+  async dispose() {
+    this.listeners.clear();
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const storage = this.storage;
+    const pending = this.dirty;
+    const final = storage?.finishCurrent?.(pending ? { ...this.document, events: this.document.events.slice() } : undefined);
+    if (final) {
+      this.storage = undefined;
+      this.dirty = false;
+      try {
+        await Promise.all([this.writes, final]);
+        if (pending && !this.storage) { this.storageState = 'saved'; this.storageError = null; }
+      } catch (error) {
+        if (!this.storage) {
+          this.storageState = 'failed';
+          this.storageError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      return;
+    }
+    await this.flush();
+    if (this.storage === storage) this.storage = undefined;
+    storage?.close?.();
+  }
 }
 export const sessionLog = new SessionLog();
 let activeContext: OperationContext | undefined;
@@ -161,7 +208,12 @@ export function withLogDescription<T extends LogDocument>(document: T, descripti
   if (typeof description !== 'string' || description.length > LOG_DESCRIPTION_LIMIT) throw new Error(`问题描述最多 ${LOG_DESCRIPTION_LIMIT} 字。`);
   const { report: _report, ...base } = document as T & { report?: { description: string } };
   const text = description.trim();
-  return { ...base, ...(text ? { report: { description: text } } : {}) };
+  const events = base.events.map(event => {
+    if (!event.data || typeof event.data !== 'object') return event;
+    const data = withoutPairingValue(event.data);
+    return data === event.data ? event : { ...event, data };
+  });
+  return { ...base, events, ...(text ? { report: { description: text } } : {}) };
 }
 export async function exportLog(sessionId = sessionLog.summary().sessionId, description = '') {
   const document = sessionId === sessionLog.summary().sessionId ? sessionLog.snapshot() : await sessionLog.archive(sessionId);

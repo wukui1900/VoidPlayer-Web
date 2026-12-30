@@ -1,3 +1,4 @@
+import { browserArtifact } from './testing/browser-fixture.mjs';
 import { chooseTestGuest } from './test-identity.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
@@ -36,9 +37,11 @@ try {
  const bars=await page.locator('.cache-overview :is(.cache-distribution,.cache-volume-bar)').evaluateAll(elements=>
   elements.map(el=>{const {top,width,height}=el.getBoundingClientRect(); return {top,width,height};}));
  assert.equal(bars.length,2);
+ assert.equal(await page.locator('.cache-list-heading').isVisible(),true);
+ assert.equal(await page.locator('.cache-types button[aria-pressed=true]').count(),1);
  assert.ok(Math.abs(bars[0].top-bars[1].top)<1 && Math.abs(bars[0].width-bars[1].width)<1 && bars[0].height===bars[1].height,
   'cache distribution and disk usage bars share a baseline and dimensions');
- for(const scheme of ['dark','light']){await page.emulateMedia({colorScheme:scheme});await page.waitForFunction(s=>document.documentElement.dataset.theme===s,scheme);await page.screenshot({path:`/tmp/voidplayer-caches-frames-${scheme}-${name}.png`});}
+ for(const scheme of ['dark','light']){await page.emulateMedia({colorScheme:scheme});await page.waitForFunction(s=>document.documentElement.dataset.theme===s,scheme);await page.screenshot({path:browserArtifact(`voidplayer-caches-frames-${scheme}-${name}.png`)});}
  let releaseTab;
  const tabGate=new Promise(resolve=>{releaseTab=resolve;});
  const holdTab=async route=>{await tabGate;await route.continue();};
@@ -50,8 +53,10 @@ try {
  releaseTab();await tabResponse;await page.unroute('**/api/admin/caches/annotation-previews?*',holdTab);
  assert.deepEqual(tabOpacity,['1','1','1'],'loading must not dim the whole cache tab strip');
  await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===50);await page.locator('#cache-more').click();await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===53);
- await page.locator('#cache-search').fill('光影');await page.locator('#cache-search-form button').click();await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===1);
- await page.screenshot({path:`/tmp/voidplayer-caches-previews-light-${name}.png`});
+ await page.locator('#cache-search').fill('光影');
+ assert.equal(await page.locator('.cache-row').count(), 53, 'remote search waits for submit');
+ await page.locator('#cache-search-button').click();await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===1);
+ await page.screenshot({path:browserArtifact(`voidplayer-caches-previews-light-${name}.png`)});
  await page.locator('.cache-row img').first().evaluate(node=>{window.retainedCacheImage=node;});
  const refreshed=page.waitForResponse('**/api/admin/caches/annotation-previews?*');
  await page.locator('#cache-refresh').click();await refreshed;
@@ -59,9 +64,13 @@ try {
  assert.equal(await page.locator('.cache-row img').first().evaluate(node=>node===window.retainedCacheImage),true,'unchanged refresh retains the decoded preview node');
  assert.equal(await page.locator('#cache-path').isVisible(),true);
  assert.match(await page.locator('#cache-annotation-previews-count').textContent(),/53/);
- await page.locator('#cache-search').fill('没有的关键词');await page.locator('#cache-search-form button').click();await page.getByText('没有匹配的缓存',{exact:true}).waitFor();
- await page.locator('#cache-search').fill('');await page.locator('#cache-search-form button').click();await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===50);
- await page.setViewportSize({width:390,height:844});await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');await page.screenshot({path:`/tmp/voidplayer-caches-narrow-${name}.png`});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal overflow');
+ await page.locator('#cache-search').fill('没有的关键词');await page.locator('#cache-search').press('Enter');await page.getByText('没有匹配的缓存',{exact:true}).waitFor();
+ assert.equal(await page.locator('.cache-list-heading').isVisible(),false,'the empty result does not retain column labels');
+ await page.locator('#cache-search-form .list-search-clear').click();
+ assert.equal(await page.locator('#cache-search').inputValue(), '');
+ assert.ok(await page.locator('#cache-search').evaluate(input => input === document.activeElement));
+ await page.waitForFunction(()=>document.querySelectorAll('.cache-row').length===50);
+ await page.setViewportSize({width:390,height:844});await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');await page.screenshot({path:browserArtifact(`voidplayer-caches-narrow-${name}.png`)});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal overflow');
  await page.setViewportSize({width:1512,height:850});
  // A stale single-entry deletion must not remove a newly generated preview.
  await page.locator('.cache-row button').first().click();const target=await page.locator('.cache-row').first().getAttribute('data-cache-id');const current=annotations.read(space,target);

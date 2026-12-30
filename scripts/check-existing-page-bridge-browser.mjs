@@ -57,7 +57,14 @@ try{
     await a.locator('#page-bridge-permissions').isHidden() && await a.locator('#page-bridge-actions').isHidden());
   await a.locator('#page-bridge-start').click();
   check('pairing focuses the input and keeps technical help out of the way', await a.locator('#page-bridge-code').evaluate(el=>el===document.activeElement) && await a.locator('#page-bridge-command').isHidden());
+  await a.locator('#page-bridge-code').fill('synthetic-private-input');
   await a.locator('#page-bridge-help').click();
+  const safeChange = await a.evaluate(async () => {
+    const events = (await window.voidPlayer.exportLog()).events;
+    const change = events.find(e => e.data?.control === 'page-bridge-code' && e.data.event === 'change');
+    return !!change && !JSON.stringify(events).includes('synthetic-private-input');
+  });
+  check('diagnostics record the change without the pairing code', safeChange);
   check('setup command is visible on request',await a.locator('#page-bridge-command').isVisible());
   await a.locator('#page-bridge-cancel').click();
   check('cancelling returns to the idle card',await a.locator('#page-bridge-start').isVisible() && await a.locator('#page-bridge-code').isHidden());
@@ -122,10 +129,31 @@ try{
   check('EOF preserves File and page',await b.locator('#name-A').textContent()===beforeB);check('EOF preserves original normal service',(await fetch(origin+'/api/agent')).ok);
   phase='fresh-client-same-loaded-page';await start();await b.locator('#page-bridge-reset').click();await b.locator('#page-bridge-code').fill(client.pairingCode);await b.locator('#page-bridge-pair').click();status=await connect(b);epoch=status.epoch;
   check('fresh client pairs same loaded page without reload or file reselection',(await call('get_review_session')).tracks[0].name===beforeB);
+  phase = 'history-restore';
+  const beforeRestore = retireResponses.length;
+  // Inject the browser lifecycle events independently of the host BFCache
+  // eligibility of a tab with active GPU and File resources.
+  await b.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  await eventually(() => retireResponses.length > beforeRestore);
+  assert.deepEqual(retireResponses.slice(beforeRestore), [200]);
+  await eventually(async () => !(await client.call('get_bridge_status')).connected);
+  check('history restoration preserves the source and clears the grant and scopes',
+    await b.locator('#name-A').textContent() === beforeB && await b.locator('#page-bridge-start').isVisible()
+    && !await b.locator('#page-bridge-read').isChecked() && await b.locator('#page-bridge-connect').isDisabled());
+  await client.close();
+  await start();
+  await pair(b);
+  status = await connect(b);
+  epoch = status.epoch;
+  check('history restoration permits a new explicitly paired client', (await call('get_review_session')).tracks[0].name === beforeB);
   const retireCount=retireResponses.length;
   await b.close();await eventually(async()=>!(await client.call('get_bridge_status')).connected);check('closing selected existing page revokes');
   await eventually(()=>retireResponses.length>retireCount);
-  check('closing a paired page still retires its document',retireResponses.at(-1)===200);
+  assert.deepEqual(retireResponses.slice(retireCount), [200], 'pagehide and disposal share one successful document retirement');
+  check('closing a paired page retires its document once');
   check('closing page preserves original service',(await fetch(origin+'/api/agent')).ok);
   check('no page exceptions',errors.length===0);check('File never uploaded',requests.filter(r=>r.method==='POST').every(r=>r.path.startsWith('/api/page-bridge/')||r.path==='/api/identity'));
   await writeFile(path.join(output,'evidence.json'),JSON.stringify({passed:true,browser:browser.version(),checks,errors,requests},null,2));console.log(JSON.stringify({passed:true,browser:browser.version(),checks:checks.length}));

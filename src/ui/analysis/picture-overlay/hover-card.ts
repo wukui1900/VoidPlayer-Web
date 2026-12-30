@@ -146,12 +146,34 @@ export function installBlockHoverCard(viewport: HTMLElement, signal: AbortSignal
   card.hidden = true;
   card.setAttribute('aria-hidden', 'true');
   viewport.append(card);
-  signal.addEventListener('abort', () => card.remove(), { once: true });
+  let pointer: { x: number; y: number; bounds: DOMRect } | undefined;
+  let width = 0, height = 0;
+  function position() {
+    if (!pointer || !width || !height || card.hidden) return;
+    const { x, y, bounds } = pointer;
+    const place = (value: number, length: number, limit: number) => {
+      const candidate = value + 12 + length <= limit - 8 ? value + 12 : value - length - 12;
+      return Math.max(8, Math.min(candidate, limit - length - 8)) + 'px';
+    };
+    card.style.left = place(x - bounds.left, width, bounds.width);
+    card.style.top = place(y - bounds.top, height, bounds.height);
+    card.style.visibility = '';
+  }
+  const observer = new ResizeObserver(([entry]) => {
+    if (card.hidden || signal.aborted) return;
+    const size = entry.borderBoxSize?.[0];
+    width = size?.inlineSize ?? card.offsetWidth;
+    height = size?.blockSize ?? card.offsetHeight;
+    position();
+  });
+  observer.observe(card, { box: 'border-box' });
+  signal.addEventListener('abort', () => { observer.disconnect(); card.remove(); }, { once: true });
 
   const details = new Map<Slot, ReturnType<typeof createTrackDetails>>();
-  function show(tracks: readonly BlockHoverTrack[], clientX: number, clientY: number) {
-    card.hidden = tracks.length === 0;
-    if (card.hidden) return;
+  function hide() { if (!card.hidden) card.hidden = true; }
+  function show(tracks: readonly BlockHoverTrack[], clientX: number, clientY: number, bounds: DOMRect) {
+    if (!tracks.length) return hide();
+    if (card.hidden) card.hidden = false;
     const children = tracks.map(track => {
       let row = details.get(track.slot);
       if (!row) {
@@ -164,14 +186,10 @@ export function installBlockHoverCard(viewport: HTMLElement, signal: AbortSignal
     if (card.childElementCount !== children.length || children.some((row, i) => row !== card.children[i])) {
       card.replaceChildren(...children);
     }
-    const bounds = viewport.getBoundingClientRect(), tip = card.getBoundingClientRect();
-    const place = (pointer: number, length: number, limit: number) => {
-      const candidate = pointer + 12 + length <= limit - 8 ? pointer + 12 : pointer - length - 12;
-      return `${Math.max(8, Math.min(candidate, limit - length - 8))}px`;
-    };
-    card.style.left = place(clientX - bounds.left, tip.width, bounds.width);
-    card.style.top = place(clientY - bounds.top, tip.height, bounds.height);
+    pointer = { x: clientX, y: clientY, bounds };
+    if (!width) card.style.visibility = 'hidden';
+    position();
   }
 
-  return { show, localize() { for (const row of details.values()) row.localize(); }, hide() { card.hidden = true; } };
+  return { show, localize() { for (const row of details.values()) row.localize(); }, hide };
 }
