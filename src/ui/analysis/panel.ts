@@ -1,3 +1,4 @@
+import { ViewportInterrupted } from '../../../shared/analysis/bitstream/failure.ts';
 import { diagramTime } from '../../../shared/analysis/bitstream/diagrams.ts';
 import { icon } from '../icons.ts';
 import { analysisRetryButton } from './retry.ts';
@@ -455,6 +456,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   const queryErrors = queries.errors;
   let view: { start: number; end: number } | null = null;
   let viewInitialized = false;
+  let growingInitialView = false;
   let rubber: { a: number; b: number } | null = null;
   let positionUs = 0;
   let durationUs = 0;
@@ -535,6 +537,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   /** Shared session-time viewport; null follows the complete time domain. */
   let follow = false, locateSequence = 0, followingFrame = '';
   function setView(start: number | null, end?: number, automatic = false) {
+    growingInitialView = false;
     if (!automatic) { follow = false; followingFrame = ''; ++locateSequence; }
     if (start == null) view = null;
     else {
@@ -643,7 +646,10 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
   const automaticDemand = createSettledAnalysisDemand(() => {
     for (const { slot, window, identity } of automaticDemands()) {
       automaticStreams.set(slot, identity);
-      void session.requestBitstreamViewport(slot, window).catch(() => { /* The facade publishes errors; never retry automatically. */ })
+      void session.requestBitstreamViewport(slot, window).catch(error => {
+        // Only release interrupted demand. Real failures and manual pauses stay terminal.
+        if (error instanceof ViewportInterrupted && automaticStreams.get(slot) === identity) automaticStreams.delete(slot);
+      })
         .finally(() => { if (!signal.aborted) refreshStream(); });
     }
   });
@@ -1247,8 +1253,11 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
       }
       tracks = entries;
       if (!tracks.length) viewInitialized = false;
-      if (!viewInitialized && tracks.length) {
+      // A progressive index may first expose only one GOP. Grow the untouched
+      // initial range with the index, never a restored or user-selected view.
+      if (tracks.length && (!viewInitialized || (growingInitialView && durationUs > (view?.end ?? 0)))) {
         viewInitialized = true;
+        growingInitialView = durationUs < 10_000_000;
         const end = Math.min(10_000_000, durationUs);
         // Keep the existing virtual −1 configuration cell before frame zero.
         view = end > 0 ? { start: domainBounds(end).start, end } : null;

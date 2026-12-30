@@ -2476,14 +2476,6 @@
     "source": "预测分量",
     "params": {}
   },
-  "bitstream.predInterOnlyHevcVvc": {
-    "source": "仅 HEVC / VVC 导出帧间工具与 PU 明细",
-    "params": {}
-  },
-  "bitstream.predInterTools": {
-    "source": "帧间工具",
-    "params": {}
-  },
   "bitstream.predIntraDir": {
     "source": "帧内方向",
     "params": {}
@@ -3034,10 +3026,6 @@
   },
   "ctu.loading": {
     "source": "正在读取预测明细…",
-    "params": {}
-  },
-  "ctu.mvTips": {
-    "source": "箭头尖端表示实际位移，点击查看 4×4 运动信息。",
     "params": {}
   },
   "ctu.neighbors": {

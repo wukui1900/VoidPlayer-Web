@@ -420,7 +420,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.deepEqual(await page.locator('#bitstream-mode button').allTextContents(), ['块划分','预测类型','QP 热图','编码大小','质量劣化']);
         assert.ok(await page.locator('#bitstream-mode [data-mode="depth"]').count() === 0, 'no tree depth overlay');
         await setMode('modes');
-        assert.deepEqual(await page.locator('#bitstream-prediction-key span:visible').allTextContents(), ['帧内','特殊帧内','单向','双向','跳过','帧间','IBC']);
+        assert.equal(await page.locator('#analysis-overlay-panel .bitstream-legend').count(), 0);
         await fold(frameToggle, true);
         await chooseTrack('A');
         assert.equal(await drawer.locator('select, input[type="checkbox"]').count(), 0, 'uses project menus and exports details by default');
@@ -433,11 +433,11 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         await fold(frameToggle, false);
         assert.deepEqual(await readOverlay(), predictionColors, 'folding both sections preserves the prediction overlay');
         await setMode('qp');
-        assert.ok(await page.locator('#bitstream-qp-key').isVisible());
+        assert.equal(await page.locator('#bitstream-qp-key').count(), 0);
         const bitsMode = page.locator('#bitstream-mode [data-mode="bits"]');
         await bitsMode.click();
         assert.equal(await bitsMode.getAttribute('aria-pressed'), 'true');
-        assert.ok(await page.locator('#bitstream-bits-key').isVisible());
+        assert.equal(await page.locator('#bitstream-bits-key').count(), 0);
         const bitColors = await readOverlay();
         assert.ok(bitColors.visible > 0);
         assert.notEqual(bitColors.checksum, predictionColors.checksum);

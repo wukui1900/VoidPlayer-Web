@@ -455,7 +455,7 @@ await withBrowserFixture({ caseName, engine, roots: [directory],
     await page.locator('#bitstream-pred-intra').click();
     await page.waitForFunction(() => ['A', 'B'].every(slot => {
         const el = document.querySelector(`#bitstream-overlay-${slot}`);
-        return el?.dataset.predictionPlane === 'Y' && el?.dataset.predictionDetail === 'intra';
+        return el?.dataset.predictionPlane === 'Y' && el?.dataset.predictionDetail.includes('intra');
     }));
     await hoverTrack('A');
     assert.equal(await card.locator('[data-slot="A"] .bitstream-hit-intra').isVisible(), true, 'intra detail row appears on Y intra hover');
@@ -477,13 +477,11 @@ await withBrowserFixture({ caseName, engine, roots: [directory],
     checkpoint('elecard-prediction-inter-mv');
     await call('seek_review', {ptsUs:66667});
     await page.waitForFunction(() => ['A', 'B'].every(slot => !document.querySelector(`#bitstream-overlay-${slot}`)?.hidden));
-    await page.locator('#bitstream-pred-inter').click();
-    await page.locator('#bitstream-pred-l0').click();
-    await page.locator('#bitstream-pred-l1').click();
-    await page.waitForFunction(() => {
-        const aEl = document.querySelector('#bitstream-overlay-A'), bEl = document.querySelector('#bitstream-overlay-B');
-        return aEl?.dataset.predictionDetail?.includes('inter') && bEl?.dataset.predictionDetail?.includes('l0') && bEl?.dataset.predictionDetail?.includes('l1');
-    });
+    assert.equal(await page.locator('#bitstream-pred-inter').count(), 0);
+    await page.waitForFunction(() => ['A','B'].every(slot => {
+        const detail = document.querySelector('#bitstream-overlay-' + slot)?.dataset.predictionDetail;
+        return detail?.includes('l0') && detail.includes('l1');
+    }));
     await page.locator('#bitstream-close').evaluate(button => button.click());
     await stage.dispatchEvent('pointerleave');
     rows.push({kind:'inter-prediction-hover-export', interVvc:inter.A.length, interHevc:inter.B.length});

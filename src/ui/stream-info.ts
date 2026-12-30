@@ -2,7 +2,7 @@ import type { ReviewSession } from '../session.ts';
 import type { Slot } from '../../shared/review/model.ts';
 import type { ReadonlyAnalysisResult } from '../../shared/analysis/bitstream/contract.ts';
 import { msg, t } from '../i18n.ts';
-import { predictionColors } from './analysis/picture-overlay/block-display.ts';
+import { predictionColors, qpGradient, qualityGradient, bitBandColors } from './analysis/picture-overlay/block-display.ts';
 import { predictionLabel } from './analysis/picture-overlay/frame-inspector.ts';
 
 export function installStreamInfo(session: ReviewSession, refresh: () => void, signal: AbortSignal) {
@@ -57,6 +57,21 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
       section(t(msg('stream.motion','运动矢量')));
       row('L0','Δx, Δy (px)','#ff0000');
       row('L1','Δx, Δy (px)','#0066ff');
+      for (const [title, gradient, low, high] of [
+        ['QP', qpGradient, t(msg('bitstream.lowQp', '低 QP')), t(msg('bitstream.highQp', '高 QP'))],
+        [t(msg('bitstream.codedSize', '编码大小')), 'linear-gradient(to right,' + bitBandColors.join(',') + ')','0 bit','≥ 4 KiB'],
+        [t(msg('bitstream.qualityDegradation', '质量劣化')), qualityGradient, t(msg('bitstream.qualityGood','良好')), t(msg('bitstream.qualitySevere','严重劣化'))],
+      ]) {
+        section(title);
+        const bar = document.createElement('div');
+        bar.style.background = gradient;
+        bar.style.height = '8px';
+        panel.insertBefore(bar, dl);
+        row(low,high);
+      }
+      section('TU · ALF');
+      row(t(msg('ctu.tuLegend', '黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0')), 'TU');
+      row(t(msg('ctu.alfLegend', '青色 亮度 ALF 开启 · 蓝灰 关闭')), 'ALF');
       return;
     }
     if (!frame) {

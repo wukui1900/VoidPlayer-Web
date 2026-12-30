@@ -6,7 +6,7 @@ import { describeIntraRecord, describeInterRecord, intraDirectionVector, type In
 import type { InterFrame } from './inter-prediction.ts';
 import { msg, t } from '../../../i18n.ts';
 import { predictionType, predictionColors } from './block-display.ts';
-import { pictureCtuSize, colors, types, component, drawCtuGrid, depthColors, vvcLayers, type CtuLayer } from './ctu-grid.ts';
+import { pictureCtuSize, types, component, drawCtuGrid, vvcLayers, type CtuLayer } from './ctu-grid.ts';
 
 const fmt = (record: object) => Object.entries(record).filter(([, v]) => v !== undefined)
   .map(([key, value]) => key + '  ' + (value ?? '—')).join('\n');
@@ -203,8 +203,10 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.lineWidth = 1 / scale;
     for (const block of frame.blocks) {
       if (block.x < view.x || block.y < view.y || block.x >= view.x + view.width || block.y >= view.y + view.height) continue;
+      ctx.globalAlpha = .5;
       ctx.fillStyle = predictionColors[predictionType(block, inter, native.get(block.y*frame.width+block.x))];
       ctx.fillRect(block.x, block.y, block.width, block.height);
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = '#152334';
       ctx.strokeRect(block.x, block.y, block.width, block.height);
     }
@@ -289,9 +291,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       const info = describeIntraRecord(frame.codec, r);
       const v = intraDirectionVector(frame.codec, r);
       group('PU', {
+        Intra: info.modeText, Mode: '#' + r.mode,
         'θ ↻': v ? (Math.atan2(v.dy, v.dx)*180/Math.PI).toFixed(2) + '°' : undefined,
-        tools: info.tags.join(' ') || undefined, ...r,
-      }, r.components + ' · ' + info.modeText);
+        tools: info.tags.join(' ') || undefined, family: r.family, tree: r.tree, width: r.width, height: r.height,
+        selection: r.selection, selector: r.selector,
+      }, r.components);
       if (v) {
         const d = Math.min(r.width, r.height) * .45;
         if (r === y) arrow(v.dx*d, v.dy*d, '#fff', r);
@@ -354,22 +358,6 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.strokeStyle = '#14191e';
     ctx.stroke();
     status.replaceChildren();
-    const legend = plane === 7 ? depthColors.map((_, i) => 'MTT ' + i + (i === 5 ? '+' : '')) : types;
-    if (plane === 4) status.textContent = t(msg('ctu.tuLegend', '黄色 亮度 CBF = 1 · 浅蓝 亮度 CBF = 0'));
-    else if (plane === 5 || plane === 6) status.textContent = t(msg('ctu.mvTips', '箭头尖端表示实际位移，点击查看 4×4 运动信息。'));
-    else if (plane === 8) status.textContent = t(msg('ctu.alfLegend', '青色 亮度 ALF 开启 · 蓝灰 关闭'));
-    else if (plane) legend.forEach((label, index) => {
-      const tag = document.createElement('span');
-      tag.style.background = (plane === 7 ? depthColors : colors)[index];
-      tag.textContent = label;
-      status.append(tag);
-    });
-    else for (const [label, color] of Object.entries(predictionColors)) {
-      if (label === 'ibc' && !vvc) continue;
-      const dot = document.createElement('i');
-      dot.style.background = color;
-      status.append(dot, label === 'special' ? t(msg('bitstream.specialIntra','特殊帧内')) : label.toUpperCase());
-    }
     save.onclick = () => {
       const data = { picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, vvc: detail, y, chroma, inter: record, sets, nalus: frame.nalus, trace };
       const link = document.createElement('a');

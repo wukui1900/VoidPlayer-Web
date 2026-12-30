@@ -1,6 +1,6 @@
 import type { AnalysisAxis } from '../../shared/analysis/metadata/types.ts';
 import type { AnalysisStreamTarget, PresentedFrameToken } from '../../shared/analysis/bitstream/contract.ts';
-import { AnalysisFailure, failureInfo } from '../../shared/analysis/bitstream/failure.ts';
+import { AnalysisFailure, ViewportInterrupted, failureInfo } from '../../shared/analysis/bitstream/failure.ts';
 import type { BitstreamAnalysisService, DeepAnalysisState } from '../analysis/bitstream/service.ts';
 import { AnalysisTaskPool } from '../../shared/analysis/bitstream/task-pool.ts';
 import type { MediaSource } from '../media/contract.ts';
@@ -73,6 +73,8 @@ export class BitstreamSessionCoordinator {
     const previous = this.state(slot);
     const quietPreparation = intent === 'automatic' && !!streamTarget && !!this.root?.candidateStreamCoverage(streamTarget);
     const retainedStream = initial.stream && previous.state === 'paused' && JSON.stringify(initial.stream.window) === JSON.stringify(previous.stream?.window) ? previous.stream : undefined;
+    if (intent === 'explicit' && !initial.stream && matching?.intent === 'automatic' && matching.generation === track.generation)
+      matching.controller?.abort(new ViewportInterrupted());
     this.cancel(slot, true, true);
     const controller = new AbortController();
     let settle!: () => void;
@@ -108,6 +110,7 @@ export class BitstreamSessionCoordinator {
       if (!quietPreparation) task.state = undefined;
       const value=await run(task.service, controller.signal); resultResolve(value);return value;
     } catch (error) {
+      if (controller.signal.reason instanceof ViewportInterrupted) error = controller.signal.reason;
       resultReject(error);
       if (task.state?.state !== 'paused' && (!task.service || task.service.state.state === 'idle')) {
         const reason = failureInfo(controller.signal.aborted ? controller.signal.reason : error);

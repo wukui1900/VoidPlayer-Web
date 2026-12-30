@@ -397,15 +397,22 @@ export class BitstreamAnalysisService {
     this.cancelActive = () => controller.abort();
     this.streamBuild={sequence:seq,buildId:expectedBuild};
     let progress: StreamProgress = { checkedUs: 0, totalUs: target.window ? target.window.endUs - target.window.startUs : target.durationUs, pictures: 0, totalPictures: 0 };
+    let notifiedAt = -Infinity;
     const update = () => {
       controller.signal.throwIfAborted();
       if (seq !== this.sequence) throw new DOMException('Superseded analysis', 'AbortError');
-      this.state = { state: 'pending', counters:this.counters, stream: { slot, product:target.product, ...progress, ...(this.displayDemandWindow ? { window: this.displayDemandWindow } : {}) } }; this.changed();
+      this.state = { state: 'pending', counters:this.counters, stream: { slot, product:target.product, ...progress, ...(this.displayDemandWindow ? { window: this.displayDemandWindow } : {}) } };
+      // Output and progress arrive separately for each picture. Limit UI work,
+      // while keeping the latest counters available to queries and pause.
+      const now = performance.now();
+      if (now - notifiedAt >= 100) { notifiedAt = now; this.changed(); }
     };
     const delivered = new Set<number>();
     const retainedPlan=this.plans.get(target.sourceVersion);
     if(target.product==='summary' && target.window && retainedPlan && expectedBuild===retainedPlan.buildId) {
-      const key=demandKey(retainedPlan,target.window);if(key)for(const group of retainedPlan.groups.filter(g=>JSON.parse(key).includes(g.startAu)))for(let au=group.startAu;au<group.endAu;au++) {
+      const key = demandKey(retainedPlan,target.window);
+      const selected = new Set<number>(key ? JSON.parse(key) : []);
+      for (const group of retainedPlan.groups.filter(g => selected.has(g.startAu)))for(let au=group.startAu;au<group.endAu;au++) {
         const retained=this.diagrams.summaryAt(target.sourceVersion,au);
         if(retained && retained.confidence==='exact' && retained.buildId===expectedBuild && JSON.stringify(retained.indexIdentity)===JSON.stringify(analysisIndexIdentity(target.indexIdentity)) && retained.picture.configuration===group.configuration)delivered.add(au);
       }

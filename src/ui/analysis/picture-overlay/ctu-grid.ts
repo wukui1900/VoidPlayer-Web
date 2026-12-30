@@ -20,16 +20,17 @@ export interface CtuLayer {
   plane: number;
   grid: boolean;
   trace?: SaoTrace;
+  translationOnly?: boolean;
 }
 
 export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height: number,
-  { size, plane, grid, trace }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number, addresses = true) {
+  { size, plane, grid, trace, translationOnly }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number, addresses = true) {
   ctx.save();
   ctx.font = 'bold 13px monospace';
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
   ctx.lineWidth = 1.5;
-  if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only);
+  if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only, translationOnly);
   let id = 0;
   for (let y = 0; y < height; y += size) for (let x = 0; x < width; x += size) {
     const address = id++;
@@ -70,14 +71,14 @@ export const depthColors = ['#304567', '#276987', '#168984', '#d4973e', '#c6604e
 type Project = (x: number, y: number) => { x: number; y: number };
 
 function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schema: 'vvc-ctu-1' }>,
-  plane: number, project: Project, only?: number) {
+  plane: number, project: Project, only?: number, translationOnly = false) {
   const cols = Math.ceil(trace.width/trace.size);
   const rect = (x: number, y: number, w: number, h: number) => {
     const a = project(x, y), b = project(x+w, y+h);
     return [a.x, a.y, b.x-a.x, b.y-a.y] as const;
   };
   ctx.lineWidth = 1.5;
-  for (const [x, y, w, h, , qt, , , , , , , , , path, tus, runs] of trace.blocks) {
+  for (const [x, y, w, h, , qt, , , , affine, gpm, , , , path, tus, runs] of trace.blocks) {
     if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
     if (plane === 4) {
       for (const [tx, ty, tw, th, cbf] of tus) {
@@ -91,7 +92,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
-      if (!runs.length) continue;
+      if (!runs.length || (translationOnly && (affine || gpm >= 0))) continue;
       const seen = new Set<number>();
       const cx = x+w/2, cy = y+h/2;
       ctx.beginPath();

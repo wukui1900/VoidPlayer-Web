@@ -1479,3 +1479,24 @@ test('streaming NR subjective quality captures QP, blocking cliffs, bit starvati
   assert.ok(cbrRes.summary.temporal!.pumpingMax >= 25,
     `low-frequency anchor CBR oscillation must trigger pumping: ${cbrRes.summary.temporal!.pumpingMax}`);
 });
+
+test('picture inspection interrupts a running viewport with a resumable cancellation', async () => {
+  const { BitstreamSessionCoordinator } = await import('../../src/session/bitstream-analysis.ts');
+  const { ViewportInterrupted } = await import('../../shared/analysis/bitstream/failure.ts');
+  const instance = {};
+  const coordinator = new BitstreamSessionCoordinator({
+    track: () => ({ instance, generation: 1, available: true }), subscribeInvalidation: () => () => {}, changed() {},
+  });
+  let start!: () => void;
+  const ready = new Promise<void>(resolve => { start = resolve; });
+  const initial = { state: 'pending' as const };
+  const scan = coordinator.run('A', undefined, initial, async (_, signal) => {
+    start();
+    await new Promise<void>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once:true }));
+  }, 'automatic');
+  await ready;
+  const interrupted = assert.rejects(scan, ViewportInterrupted);
+  await coordinator.run('A', undefined, initial, async () => {});
+  await interrupted;
+  assert.equal(await coordinator.run('A', undefined, initial, async () => 144, 'automatic'), 144);
+});

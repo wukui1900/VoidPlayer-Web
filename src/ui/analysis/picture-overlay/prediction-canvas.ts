@@ -3,7 +3,6 @@ import type { PresentationGeometry } from '../../../presentation/presentation-su
 import { codedToViewport } from './geometry.ts';
 import type { InterFrame } from './inter-prediction.ts';
 import {
-  gpmSplitSegment,
   intraCategory,
   intraDirectionVector,
 } from './prediction-model.ts';
@@ -14,7 +13,6 @@ export interface PredictionOverlayOptions {
   intraDirections: boolean;
   mvL0: boolean;
   mvL1: boolean;
-  interTools: boolean;
   intraFrame: IntraFrame | null;
   interFrame: InterFrame | null;
 }
@@ -233,78 +231,33 @@ export function drawPredictionInterLayer(
   token: PresentedFrameToken,
   g: PresentationGeometry,
   rect: Rect,
-  boundaries: boolean,
-  _hasHighlight: boolean,
 ) {
+  const drawL0 = options.mvL0, drawL1 = options.mvL1;
+  if (inter.codec !== 'hevc' || (!drawL0 && !drawL1)) return;
   const records = inter.allRecords();
-  if (!records.length) return;
-  const drawTools = options.interTools;
-  const drawL0 = options.mvL0 && inter.codec === 'hevc';
-  const drawL1 = options.mvL1 && inter.codec === 'hevc';
-  if (!drawTools && !drawL0 && !drawL1) return;
-
-  const puEdges = new Path2D();
-  const gpmLines: { x1: number; y1: number; x2: number; y2: number }[] = [];
   const l0Vectors: VectorArrow[] = [];
   const l1Vectors: VectorArrow[] = [];
   const left = Math.max(0, rect.x) - 120, top = Math.max(0, rect.y) - 120;
   const right = Math.min(g.width, rect.x + rect.width) + 120, bottom = Math.min(g.height, rect.y + rect.height) + 120;
 
   for (const r of records) {
-    const { x, y, w, h } = projectRect(r.x, r.y, r.width, r.height, token, g);
-    const inView = visible(x, y, w, h, rect, g);
-    if (inView) {
-      if (boundaries && (drawTools || drawL0 || drawL1)) {
-        puEdges.rect(x, y, w, h);
-      }
-      if (drawTools && inter.codec === 'vvc' && r.gpmPartition !== null && Math.min(w, h) >= 8) {
-        const seg = gpmSplitSegment(r.x, r.y, r.width, r.height, r.gpmPartition);
-        if (seg) {
-          const p1 = codedToViewport(seg[0].x, seg[0].y, token, g);
-          const p2 = codedToViewport(seg[1].x, seg[1].y, token, g);
-          gpmLines.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
-        }
+    if (r.model.startsWith('affine') || r.model === 'SbTMVP' || r.model === 'IBC' || r.gpmPartition !== null) continue;
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    const origin = codedToViewport(cx, cy, token, g);
+    const originNear = origin.x >= left && origin.x <= right && origin.y >= top && origin.y <= bottom;
+    if (drawL0 && r.l0) {
+      const target = codedToViewport(cx + r.l0.x / r.l0.denominator, cy + r.l0.y / r.l0.denominator, token, g);
+      if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
+        l0Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
       }
     }
-
-    if (drawL0 || drawL1) {
-      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-      const origin = codedToViewport(cx, cy, token, g);
-      const originNear = origin.x >= left && origin.x <= right && origin.y >= top && origin.y <= bottom;
-      if (drawL0 && r.l0) {
-        const target = codedToViewport(cx + r.l0.x / r.l0.denominator, cy + r.l0.y / r.l0.denominator, token, g);
-        if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
-          l0Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
-        }
-      }
-      if (drawL1 && r.l1) {
-        const target = codedToViewport(cx + r.l1.x / r.l1.denominator, cy + r.l1.y / r.l1.denominator, token, g);
-        if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
-          l1Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
-        }
+    if (drawL1 && r.l1) {
+      const target = codedToViewport(cx + r.l1.x / r.l1.denominator, cy + r.l1.y / r.l1.denominator, token, g);
+      if (originNear || (target.x >= left && target.x <= right && target.y >= top && target.y <= bottom)) {
+        l1Vectors.push({ ox: origin.x, oy: origin.y, tx: target.x, ty: target.y });
       }
     }
   }
-
-  // PU boundaries (crisp subtle dashed lines reveal non-square HEVC PUs inside CUs).
-  if (boundaries && (inter.codec === 'hevc' || drawTools)) {
-    ctx.save();
-    if (inter.codec === 'hevc') ctx.setLineDash([3, 2]);
-    ctx.strokeStyle = 'rgba(255,244,214,0.72)';
-    ctx.lineWidth = 0.9;
-    ctx.stroke(puEdges);
-    ctx.restore();
-  }
-
-  // VVC GPM exact diagonal partition cuts.
-  if (gpmLines.length) {
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (const line of gpmLines) { ctx.moveTo(line.x1, line.y1); ctx.lineTo(line.x2, line.y2); }
-    ctx.strokeStyle = 'rgba(10,14,22,0.9)'; ctx.lineWidth = 2.8; ctx.stroke();
-    ctx.strokeStyle = '#fff5fb'; ctx.lineWidth = 1.4; ctx.stroke();
-  }
-
   // HEVC L0 (red) and L1 (blue) motion vectors.
   if (l0Vectors.length) strokeVectors(ctx, l0Vectors, '#ff0000');
   if (l1Vectors.length) strokeVectors(ctx, l1Vectors, '#0066ff');
@@ -323,7 +276,7 @@ export function activePredictionRect(
     const r: IntraRecord | null = options.intraFrame.recordAt(options.plane, coded);
     if (r) return { x: r.x, y: r.y, width: r.width, height: r.height };
   }
-  if ((options.mvL0 || options.mvL1 || options.interTools) && options.interFrame) {
+  if ((options.mvL0 || options.mvL1) && options.interFrame) {
     const r = options.interFrame.recordAt(coded);
     if (r) return { x: r.x, y: r.y, width: r.width, height: r.height };
   }

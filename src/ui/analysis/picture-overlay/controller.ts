@@ -103,7 +103,7 @@ export function createAnalysisOverlay(
     const activePredictions = fill === 'modes' ? predictions : null;
     const hasIntraLayer = !!activePredictions?.intraFrame && (activePredictions.plane === 'CbCr' || activePredictions.intraDirections);
     const hasInterLayer = !!activePredictions?.interFrame;
-    const predSig = `${hasIntraLayer ? `${activePredictions!.plane}:${activePredictions!.intraDirections}:${activePredictions!.intraFrame!.yRecords.length}:${activePredictions!.intraFrame!.chromaRecords.length}` : ''}|${hasInterLayer ? `${activePredictions!.mvL0}:${activePredictions!.mvL1}:${activePredictions!.interTools}:${activePredictions!.interFrame!.allRecords().length}` : ''}`;
+    const predSig = `${hasIntraLayer ? `${activePredictions!.plane}:${activePredictions!.intraDirections}:${activePredictions!.intraFrame!.yRecords.length}:${activePredictions!.intraFrame!.chromaRecords.length}` : ''}|${hasInterLayer ? `${activePredictions!.mvL0}:${activePredictions!.mvL1}:${activePredictions!.interFrame!.allRecords().length}` : ''}`;
     if (
       lastDraw?.result === result &&
       lastDraw.geometry === signature &&
@@ -198,20 +198,20 @@ export function createAnalysisOverlay(
       drawPredictionIntraLayer(ctx, activePredictions!.intraFrame!, activePredictions!, token, g, rect, boundaries, !!highlight);
     }
     if (hasInterLayer) {
-      drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect, boundaries, !!highlight);
+      drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect);
     }
     const grid = !!size && ctuGrid && (layer?.grid ?? true);
     const plane = fill === 'qp' ? 0 : layer?.plane ?? 0;
     if (size && (grid || plane)) {
       const current = token;
-      drawCtuGrid(ctx, result.width, result.height, { size, plane, grid, trace: layer?.trace },
+      drawCtuGrid(ctx, result.width, result.height, { size, plane, grid, trace: layer?.trace, translationOnly: true },
         (x, y) => codedToViewport(x, y, current, g), undefined, false);
     }
     if (layer?.trace?.schema === 'vvc-ctu-1' && activePredictions) {
       const current = token;
       for (const list of [5, 6]) {
         if (plane === list || !(list === 5 ? activePredictions.mvL0 : activePredictions.mvL1)) continue;
-        drawCtuGrid(ctx, result.width, result.height, { ...layer, plane: list, grid: false },
+        drawCtuGrid(ctx, result.width, result.height, { ...layer, plane: list, grid: false, translationOnly: true },
           (x, y) => codedToViewport(x, y, current, g));
       }
     }
@@ -246,11 +246,11 @@ export function createAnalysisOverlay(
     canvas.dataset.fill = fill;
     canvas.dataset.filter = highlight ? `${highlight.dimension}:${highlight.key}` : '';
     canvas.dataset.predictionPlane = hasIntraLayer ? activePredictions!.plane : '';
+    const motionReady = result.codec === 'vvc' ? layer?.trace?.schema === 'vvc-ctu-1' : hasInterLayer;
     canvas.dataset.predictionDetail = [
       hasIntraLayer && activePredictions!.intraDirections && 'intra',
-      hasInterLayer && activePredictions!.mvL0 && 'l0',
-      hasInterLayer && activePredictions!.mvL1 && 'l1',
-      hasInterLayer && activePredictions!.interTools && 'inter',
+      motionReady && activePredictions?.mvL0 && 'l0',
+      motionReady && activePredictions?.mvL1 && 'l1',
     ].filter(Boolean).join(',');
     lastDraw = { result, geometry: signature, fill, boundaries, ctuGrid, filter, temporal, predictions: predSig };
     metrics.draws++;

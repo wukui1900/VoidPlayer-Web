@@ -122,6 +122,7 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
   function renderProgress(positionUs: number, durationUs: number) {
     tracks.renderProgress(positionUs, durationUs);
   }
+  let openedDefaults = false;
   function render(state: WorkbenchState) {
     const autoSlot = audioAuto.reconcile(state);
     if (autoSlot) {
@@ -129,6 +130,12 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
       catch { /* Optional audio cannot fail workbench rendering. */ }
     }
     view.reconcile(state.tracks);
+    if (!state.tracks.length) openedDefaults = false;
+    if (!openedDefaults && state.tracks.some(track => !track.failure)) {
+      openedDefaults = true;
+      view.panels.inspector = view.panels.analysis = true;
+      syncPanels();
+    }
     if (!state.tracks.length && (view.panels.inspector || view.panels.subtracks || view.panels.analysis)) {
       view.panels.inspector = view.panels.subtracks = view.panels.analysis = false;
       syncPanels();
@@ -215,6 +222,7 @@ export function installWorkbench(session: ReviewSession, act: Action, addMark: (
     getState: () => ({ panels: { ...view.panels }, selected: view.selected, dockHeight, marksExpanded: annotations.expanded(), filenameWidth: trackColumns.width(), sources: sources.sourcesLayout(), analysisView: analysis.getAnalysisState(),
       ...(sources.localSourcesHeight() !== undefined ? { localSourcesHeight: sources.localSourcesHeight() } : {}) }),
     async restore(layout: import('../../shared/review/workspace-file.ts').WorkspaceLayout) {
+      openedDefaults = true;
       view.panels = { ...layout.panels, analysis: layout.panels.analysis ?? false }; view.selected = layout.selected;
       annotations.setExpanded(layout.marksExpanded); resize(layout.dockHeight);
       if (layout.filenameWidth !== undefined) trackColumns.resize(layout.filenameWidth);

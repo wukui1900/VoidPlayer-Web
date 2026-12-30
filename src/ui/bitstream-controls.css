@@ -37,32 +37,22 @@
 #bitstream-retries button:not([hidden]) { display:inline-flex; flex:0 0 auto; align-items:center; gap:5px; width:auto; white-space:nowrap; }
 #bitstream-retries button[hidden] { display:none; }
 #bitstream-display,#bitstream-frame-inspector { display:grid; min-width:0; gap:6px; padding:6px 5px 4px; }
-#analysis-overlay-panel .bitstream-legend[hidden] { display:none; }
 .bitstream-field,.bitstream-frame-head,.bitstream-export { display:flex; justify-content:space-between; align-items:center; gap:8px; }
 .bitstream-field label,.bitstream-field > span,.bitstream-frame-track > span { color:var(--text-secondary); }
-.bitstream-legend,.bitstream-legend span { display:flex; align-items:center; gap:5px; }
-.bitstream-legend { gap:12px; color:var(--text-secondary); }
-#bitstream-prediction-key { flex-wrap:wrap; gap:5px 10px; }
-#bitstream-prediction-key [hidden] { display:none; }
-#bitstream-prediction-key i { width:9px; height:9px; border-radius:2px; }
 .bitstream-pred-controls { display:grid; gap:5px; min-width:0; }
-.bitstream-pred-controls[hidden], .bitstream-pred-legend[hidden], .bitstream-pred-status[hidden] { display:none; }
+.bitstream-pred-controls[hidden], .bitstream-pred-status[hidden] { display:none; }
 .bitstream-pred-row { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
 .bitstream-pred-row > span { color:var(--text-secondary); white-space:nowrap; }
 .bitstream-pred-segment { display:inline-grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px; padding:2px; border-radius:var(--radius-control); background:var(--surface-group); }
 .bitstream-pred-segment button { min-height:calc(var(--button-size) - 4px); padding:1px 7px; font:inherit; font-size:11px; background:transparent; white-space:nowrap; }
 .bitstream-pred-segment button[aria-pressed=true] { color:var(--accent); background:var(--annotation-toolbar-selected); font-weight:600; }
-.bitstream-pred-layers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+.bitstream-pred-layers { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
 .bitstream-pred-layers button { display:flex; align-items:center; justify-content:center; gap:5px; min-height:var(--button-size); padding:2px 6px; background:var(--surface-control); font:inherit; font-size:11px; }
 .bitstream-pred-layers button[aria-pressed=true] { color:var(--accent); background:var(--annotation-toolbar-selected); font-weight:600; }
 .bitstream-mv-dot { width:7px; height:7px; border-radius:50%; flex:none; }
 .bitstream-mv-dot.is-l0 { background:#ff0000; }
 .bitstream-mv-dot.is-l1 { background:#0066ff; }
-.bitstream-pred-legend { display:flex; flex-wrap:wrap; gap:4px 9px; color:var(--text-secondary); font-size:11px; }
-.bitstream-pred-legend span { display:inline-flex; align-items:center; gap:4px; }
-.bitstream-pred-legend i { width:8px; height:8px; border-radius:2px; flex:none; }
 .bitstream-pred-status { color:var(--text-secondary); font-size:11px; }
-#bitstream-qp-key i,#bitstream-bits-key i,#bitstream-quality-key i { height:5px; flex:1; border-radius:3px; }
 .bitstream-distribution { display:flex; align-items:center; justify-content:space-between; color:var(--text-secondary); }
 .bitstream-layer-buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
 .bitstream-layer-buttons button { justify-content:center; gap:4px; padding-inline:5px; background:var(--surface-control); }

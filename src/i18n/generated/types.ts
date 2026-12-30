@@ -565,8 +565,6 @@ export interface Sources {
   "bitstream.predBi": "双向";
   "bitstream.predChroma": "CbCr 色度";
   "bitstream.predComponent": "预测分量";
-  "bitstream.predInterOnlyHevcVvc": "仅 HEVC / VVC 导出帧间工具与 PU 明细";
-  "bitstream.predInterTools": "帧间工具";
   "bitstream.predIntraDir": "帧内方向";
   "bitstream.predLoadingInter": "正在读取帧间预测明细…";
   "bitstream.predLoadingIntra": "正在读取帧内预测明细…";
@@ -704,7 +702,6 @@ export interface Sources {
   "ctu.invalid": "无法导入，请核对 HEVC 源文件、AU 和采集数据（上限 8 MiB）。";
   "ctu.jump": "定位";
   "ctu.loading": "正在读取预测明细…";
-  "ctu.mvTips": "箭头尖端表示实际位移，点击查看 4×4 运动信息。";
   "ctu.neighbors": "点击选块，方向键跳到相邻块";
   "ctu.noPu": "当前块没有可用的预测明细";
   "ctu.overlay": "叠加到画面";
@@ -1964,8 +1961,6 @@ export interface MessageParameters {
   "bitstream.predBi": {  };
   "bitstream.predChroma": {  };
   "bitstream.predComponent": {  };
-  "bitstream.predInterOnlyHevcVvc": {  };
-  "bitstream.predInterTools": {  };
   "bitstream.predIntraDir": {  };
   "bitstream.predLoadingInter": {  };
   "bitstream.predLoadingIntra": {  };
@@ -2103,7 +2098,6 @@ export interface MessageParameters {
   "ctu.invalid": {  };
   "ctu.jump": {  };
   "ctu.loading": {  };
-  "ctu.mvTips": {  };
   "ctu.neighbors": {  };
   "ctu.noPu": {  };
   "ctu.overlay": {  };

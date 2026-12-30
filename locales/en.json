@@ -2313,14 +2313,6 @@
     "source": "预测分量",
     "translation": "Plane"
   },
-  "bitstream.predInterOnlyHevcVvc": {
-    "source": "仅 HEVC / VVC 导出帧间工具与 PU 明细",
-    "translation": "Inter tools and PU details are only available for HEVC and VVC"
-  },
-  "bitstream.predInterTools": {
-    "source": "帧间工具",
-    "translation": "Inter tools"
-  },
   "bitstream.predIntraDir": {
     "source": "帧内方向",
     "translation": "Intra dir"
@@ -2889,10 +2881,6 @@
   "ctu.loading": {
     "source": "正在读取预测明细…",
     "translation": "Loading prediction details…"
-  },
-  "ctu.mvTips": {
-    "source": "箭头尖端表示实际位移，点击查看 4×4 运动信息。",
-    "translation": "Arrow tips show actual displacement. Click for 4×4 motion details."
   },
   "ctu.neighbors": {
     "source": "点击选块，方向键跳到相邻块",

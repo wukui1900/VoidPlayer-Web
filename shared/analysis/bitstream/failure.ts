@@ -44,6 +44,10 @@ export class AnalysisFailure extends Error {
     };
   }
 }
+/** The same viewport can resume once foreground picture inspection settles. */
+export class ViewportInterrupted extends AnalysisFailure {
+  constructor() { super('cancelled', 'Viewport yielded to picture inspection'); }
+}
 export function failureInfo(error: unknown): AnalysisFailureInfo {
   if (error instanceof AnalysisFailure) return error.info;
   if (error instanceof MediaOpenError) {
