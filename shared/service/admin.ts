@@ -1,4 +1,3 @@
-import type { LibraryScanStatus } from './library.ts';
 import type { LogStorageOverview } from './logging.ts';
 // HTTP response contracts shared by the Node service and browser clients.
 // Service return annotations enforce these shapes without importing host classes.
@@ -60,7 +59,7 @@ export type RequestPage = {
     pageSize: number;
     total: number;
 };
-export type UploadedLogReport = {
+export type LogDocument = {
     name: string;
     version: string;
     document: unknown;
@@ -83,7 +82,26 @@ export type AnalysisResources = {
     running: number;
     queued: number;
 };
-export type { LibraryScanStatus } from './library.ts';
+export type LibraryScanStatus = {
+    ready: boolean;
+    scanning: boolean;
+    scanMode: 'full' | 'incremental' | null;
+    inventory: { media: number; pending: number };
+    job: null | {
+        [key: string]: null | string | number | bigint | Uint8Array<ArrayBuffer>;
+    };
+    roots: ({
+        [key: string]: null | string | number | bigint | boolean | Uint8Array<ArrayBuffer>;
+    })[];
+    watch: null | {
+        active: number;
+        limit: number;
+        limited: boolean;
+        unavailableRoots: (string)[];
+    };
+    queuedDirectories: number;
+    errorDetailsTruncated: boolean;
+};
 export type CacheOverview = {
     directory: string;
     volume: null | {

@@ -1,4 +1,3 @@
-import { settleAppearance } from '../../browser-contracts.mjs';
 import assert from 'node:assert/strict';
 import { withBrowserFixture } from '../../browser-fixture.mjs';
 const name = process.argv[2] ?? 'webkit';
@@ -7,7 +6,7 @@ await withBrowserFixture({ caseName: 'stepping', engine: name, pageOptions: {"vi
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await ready();
  assert.equal(await page.locator('#toggle-annotations').isDisabled(), true, 'annotations remain unavailable without a frame');
-
+ 
  await page.evaluate(async()=>{
    const tool=n=>window.voidPlayer.tools.find(t=>t.name===n);const lib=await tool('list_library').execute({});
    for(const [slot,name] of [['A','av1_10s_1920x1080.webm'],['B','ffv1_yuv422p10le.mkv']])await tool('load_library_item').execute({slot,id:lib.entries.find(e=>e.name===name).id});
@@ -28,7 +27,7 @@ await withBrowserFixture({ caseName: 'stepping', engine: name, pageOptions: {"vi
  await call('seek_review',{ptsUs:1483000});
  await page.locator('#toggle-annotations').hover();
  await page.locator('#play').focus();
- await settleAppearance(page);
+ await page.waitForTimeout(300);
  await page.evaluate(() => {
    const button = document.getElementById('toggle-annotations'), samples = [];
    const sample = () => {

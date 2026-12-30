@@ -1,10 +1,10 @@
-import { ffmpegRecordTiming } from '../indexing/ffmpeg-timing.ts';
 import {ffmpegAnalysisConfiguration} from '../../../shared/media/indexing/ffmpeg-analysis-config.ts';
 import { FfmpegPacketIndex } from '../../../shared/analysis/metadata/ffmpeg-adapter.ts';
 import { workerReply } from '../workers/worker-protocol.ts';
 import type { FfmpegCommands, FfmpegInitResult, WorkerMessage, WorkerRequest, IndexInput } from '../workers/worker-protocol.ts';
 
 import { rangeBlobReader } from '../io/range-bridge-reader.ts';
+import { ObservedBytes } from '../indexing/observed-bytes.ts';
 import type { MediaOpenProgress } from '../progress.ts';
 import { MediaOpenError } from '../../../shared/media/io/media-errors.ts';
 import { validFfmpegRecovery } from '../../../shared/media/indexing/index-integrity.ts';
@@ -21,7 +21,7 @@ import { FFMPEG_INDEX_RECORD_BYTES, FFMPEG_INDEX_SCHEMA, parseFfmpegIndex, seria
 // validated index data from the container session), and extract (exact-PTS
 // frame). Pixel buffers are transferred, never copied.
 
-import type { PlaybackWasmCore, WasmReturn } from '../../../shared/wasm/playback-core.ts';
+/* eslint-disable @typescript-eslint/no-explicit-any */
 
 type Request = WorkerRequest<FfmpegCommands> | IndexInput;
 type Port = {
@@ -32,12 +32,11 @@ const port = globalThis as unknown as Port;
 observeCoreStartup(data => port.postMessage({ type: 'core-ready', data }));
 const reply = workerReply<FfmpegCommands>();
 
-let core: PlaybackWasmCore;
-let releaseCore: () => void;
+let core: any = null;
 let heap: () => Uint8Array;
 /** Native IO must unwind allocations before the original JS read failure is
  * propagated with its input/resource stage intact. */
-function ioCall<T extends WasmReturn>(name: string, result: T, types: string[], args: unknown[]) {
+function ioCall(name: string, result: string | null, types: string[], args: unknown[]): any {
   core.vpDemuxError=undefined;
   const value=core.ccall(name,result,types,args);
   const error=core.vpDemuxError;core.vpDemuxError=undefined;
@@ -54,40 +53,24 @@ type FfmpegIndexSink = {
 };
 type DecodeContext = { packets: FfmpegPacketIndex; indexComplete: boolean; ticks: number[]; durations: number[]; blobHandle: number; path: string; indexSink?: FfmpegIndexSink; tuner?: ReturnType<typeof createVvcTuner> };
 const contexts = new Map<number, DecodeContext>();
+const observations = new Map<number, ObservedBytes>();
 const contextAliases = new Map<number, number>();
-type ReadTiming = { record?: (ms: number) => void };
-let coreInput: { glueURL: string; binary?: Uint8Array; size: number; timing: ReadTiming } | undefined;
-
-function timedBlob(blob: Blob, timing: ReadTiming) {
-  const reader = new FileReaderSync();
-  return {
-    blob: { slice: (start: number, end: number) => ({ start, end }) },
-    reader: { readAsArrayBuffer({ start, end }: { start: number; end: number }) {
-      const started = timing.record ? performance.now() : 0;
-      const buffer = reader.readAsArrayBuffer(blob.slice(start, end));
-      timing.record?.(performance.now() - started);
-      return buffer;
-    } },
-  };
-}
-
-const timedRange = (shared: SharedArrayBuffer, size: number, timing: ReadTiming) =>
-  rangeBlobReader(shared, size, message => port.postMessage(message), timing.record ? ms => timing.record?.(ms) : undefined);
+let coreInput: { glueURL: string; binary?: Uint8Array; size: number } | undefined;
 
 async function init(payload: FfmpegCommands['init']['request'], onProgress: MediaOpenProgress, onReady?: (data: FfmpegInitResult) => void,
 ): Promise<FfmpegInitResult> {
   onProgress('decoder');
   const binary = payload.wasmBinary ? new Uint8Array(payload.wasmBinary) : undefined;
-  const timing: ReadTiming = {};
-  coreInput = { glueURL: payload.glueURL, binary, timing, size: payload.mediaSize ?? payload.blob?.size ?? payload.file?.byteLength ?? 0 };
+  coreInput = { glueURL: payload.glueURL, binary, size: payload.mediaSize ?? payload.blob?.size ?? payload.file?.byteLength ?? 0 };
   const budget = payload.threads;
   const pool = typeof budget === 'object' ? Math.max(budget.general, budget.vvc, budget.vvcTuning?.threads ?? 0) : budget;
-  ({ core, heap, release: releaseCore } = await loadCore(payload.glueURL, binary, undefined, pool));
+  ({ core, heap } = await loadCore(payload.glueURL, binary, undefined, pool));
   requireFrameAbi(core);
   core.vpBlobs = new Map();
   const ctx = core.ccall('vp_create', 'number', [], []);
   if (!ctx) throw new Error('无法创建 WASM 解码上下文。');
   const path = `/vp-in-${randomUUID()}`;
+  const observed = new ObservedBytes(); observations.set(ctx, observed);
   let blobHandle = 0;
   let firstPresentation: ReturnType<typeof readWasmFrame> | undefined;
   try {
@@ -99,7 +82,6 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
       core._vp_set_vvc_frame_contexts?.(budget.vvcFrameContexts);
     }
     const tuner = createVvcTuner(core, heap, ctx, typeof budget === 'object' ? budget.vvcTuning : undefined);
-    timing.record = tuner?.recordInputWait;
     // The shared bridge performs bounded async File/URL IO outside this worker.
     // Local compatibility inputs without it use FileReaderSync, or capped
     // MEMFS when that synchronous Blob API is unavailable.
@@ -108,14 +90,23 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
     if (payload.range) {
       ioMode = payload.range.source === 'blob' ? 'blob-range' : 'http-range'; blobHandle = ctx;
       const { shared, size } = payload.range;
-      core.vpBlobs.set(blobHandle, timedRange(shared, size, timing));
+      core.vpBlobs.set(blobHandle, rangeBlobReader(shared, size, message => port.postMessage(message), tuner?.recordInputWait));
       if (ioCall('vp_open_blob', 'number', ['number', 'number', 'i64'], [ctx, blobHandle, BigInt(size)]) !== 0) {
         throw new MediaOpenError('container', '软件解码器未能打开视频轨道：封装、编码可能不受支持，或文件数据不完整。');
       }
     } else if (payload.blob && typeof FileReaderSync !== 'undefined') {
       ioMode = 'blob';
       blobHandle = ctx; // the ctx pointer is already a unique id per context
-      core.vpBlobs.set(blobHandle, timedBlob(payload.blob, timing));
+      const blob = payload.blob, reader = new FileReaderSync();
+      core.vpBlobs.set(blobHandle, {
+        blob: { slice: (start: number, end: number) => ({ start, end }) },
+        reader: { readAsArrayBuffer({ start, end }: { start: number; end: number }) {
+          const started = tuner ? performance.now() : 0;
+          const buffer = reader.readAsArrayBuffer(blob.slice(start, end));
+          tuner?.recordInputWait(performance.now() - started);
+          observed.add(start, new Uint8Array(buffer)); return buffer;
+        } },
+      });
       if (ioCall('vp_open_blob', 'number', ['number', 'number', 'i64'], [ctx, blobHandle, BigInt(payload.blob.size)]) !== 0) {
         throw new MediaOpenError('container', '软件解码器未能打开视频轨道：封装、编码可能不受支持，或文件数据不完整。');
       }
@@ -123,6 +114,7 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
       const bytes = payload.file ?? await payload.blob?.arrayBuffer();
       if (!bytes) throw new Error('缺少媒体数据。');
       if (bytes.byteLength > 512 * 1024 * 1024) throw new Error('文件超过 WASM 回退解码的内存上限。');
+      observed.add(0, new Uint8Array(bytes));
       core.FS.writeFile(path, new Uint8Array(bytes));
       if (ioCall('vp_open', 'number', ['number', 'string'], [ctx, path]) !== 0) {
         throw new MediaOpenError('container', '软件解码器未能打开视频轨道：封装、编码可能不受支持，或文件数据不完整。');
@@ -153,7 +145,7 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
     let streamedCount = 0;
     let streamedLastSeq = -1;
     let streamedSafeTick = FFMPEG_NO_TIMESTAMP;
-    let originRecordSkipped = false, prerollPackets = 0;
+    let originRecordSkipped = false;
     let recordImportMs = 0;
     let externalIndexTrace: MediaIndexTrace = { serverIndexRequests: 0, reconnects: 0 };
     const importRecordManifest = (manifest: MediaIndexRecordManifest, trace: MediaIndexTrace) => {
@@ -183,6 +175,7 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
       const safeTick = lastFfmpegPts(batch.records, streamedSafeTick);
       const ptr = core._malloc(batch.records.byteLength) >>> 0;
       if (!ptr) throw new MediaOpenError('resource', 'FFmpeg 索引 batch 内存分配失败。');
+      const previousCount = streamedCount;
       const importStarted = performance.now();
       try {
         heap().set(batch.records, ptr);
@@ -198,19 +191,16 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
       const timeBaseNum = core.ccall('vp_tb_num', 'number', ['number'], [ctx]) as number;
       const timeBaseDen = core.ccall('vp_tb_den', 'number', ['number'], [ctx]) as number;
       entry.packets.append(batch.records, timeBaseNum, timeBaseDen);
-      const { ticks: newTicks, durations: newDurations } = ffmpegRecordTiming(batch.records);
-      if (!originRecordSkipped) {
-        let start = 0;
-        while (start < newTicks.length && newTicks[start] < firstPresentation.pts) start++;
-        prerollPackets += start;
-        if (prerollPackets > 128) throw new MediaOpenError('resource', '视频预滚范围超过 128 帧探测上限。');
-        if (start < newTicks.length) {
-          if (newTicks[start] !== firstPresentation.pts) throw new MediaOpenError('resource', '索引中找不到已展示的首帧时间戳。');
-          entry.durations[0] = newDurations[start++];
-          originRecordSkipped = true;
-        }
-        newTicks.splice(0, start);
-        newDurations.splice(0, start);
+      const newTicks: number[] = [], newDurations: number[] = [];
+      for (let i = previousCount; i < streamedCount; i++) {
+        const rawTick = BigInt(core.ccall('vp_index_ticks', 'i64', ['number', 'number'], [ctx, i]));
+        if (rawTick === FFMPEG_NO_TIMESTAMP) continue;
+        const tick = Number(rawTick);
+        const duration = Number(core.ccall('vp_index_duration', 'i64', ['number', 'number'], [ctx, i]));
+        if (tick < firstPresentation.pts) continue;
+        if (!originRecordSkipped && tick === firstPresentation.pts) { originRecordSkipped = true; continue; }
+        newTicks.push(tick);
+        newDurations.push(duration);
       }
       entry.ticks.push(...newTicks);
       entry.durations.push(...newDurations);
@@ -240,25 +230,13 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
     };
     const makeIndexResult = (count: number, indexSource: 'server' | 'client', localIndexBuildCalls: number): FfmpegInitResult => {
       if (count <= 0) throw new Error('FFmpeg WASM 无法建立该文件的帧索引。');
-      const entry = contexts.get(ctx);
-      if (!entry) throw new MediaOpenError('resource', '索引尚未绑定到可播放媒体。');
-      if (streamImportStarted && !originRecordSkipped) throw new MediaOpenError('resource', '索引中找不到已展示的首帧时间戳。');
-      if (!streamImportStarted) {
-        const bytes = core.ccall('vp_index_export_bytes', 'number', ['number'], [ctx]) as number;
-        if (bytes !== count * FFMPEG_INDEX_RECORD_BYTES) throw new MediaOpenError('resource', 'FFmpeg 索引记录长度无效。');
-        const ptr = core._malloc(bytes) >>> 0;
-        if (!ptr) throw new MediaOpenError('resource', 'FFmpeg 包索引内存分配失败。');
-        try {
-          if (core.ccall('vp_index_export', 'number', ['number', 'number', 'number'], [ctx, ptr, bytes]) !== count) throw new Error('FFmpeg 包索引导出失败。');
-          const records = heap().subarray(ptr, ptr + bytes);
-          entry.packets.append(records, core.ccall('vp_tb_num', 'number', ['number'], [ctx]), core.ccall('vp_tb_den', 'number', ['number'], [ctx]));
-          const timing = ffmpegRecordTiming(records);
-          entry.ticks = timing.ticks;
-          entry.durations = timing.durations;
-        } finally { core._free(ptr); }
+      const ticks: number[] = [], durations: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const raw = BigInt(core.ccall('vp_index_ticks', 'i64', ['number', 'number'], [ctx, i]));
+        if (raw === FFMPEG_NO_TIMESTAMP) continue;
+        ticks.push(Number(raw));
+        durations.push(Number(core.ccall('vp_index_duration', 'i64', ['number', 'number'], [ctx, i])));
       }
-      if (entry.packets.summary.packetCount !== count) throw new Error('FFmpeg 播放与分析索引记录数不一致。');
-      const { ticks, durations } = entry;
       let prefix = 0;
       const timelineOrigin = firstPresentation?.pts ?? 0;
       while (prefix < ticks.length && ticks[prefix] < timelineOrigin) {
@@ -273,7 +251,21 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
       if (firstPresentation && ticks[prefix] !== timelineOrigin) throw new MediaOpenError('resource', '索引中找不到已展示的首帧时间戳。');
       if (prefix) { ticks.splice(0, prefix); durations.splice(0, prefix); }
       if (!ticks.length) throw new MediaOpenError('decode', '视频只有预滚包，没有可显示的画面。');
-      entry.indexComplete = true;
+      const entry = contexts.get(ctx);
+      if (entry) {
+        entry.ticks = ticks; entry.durations = durations;
+        if (!entry.packets.summary.packetCount) {
+          const bytes = core.ccall('vp_index_export_bytes', 'number', ['number'], [ctx]) as number;
+          const ptr = core._malloc(bytes) >>> 0;
+          if (!ptr) throw new MediaOpenError('resource', 'FFmpeg 包索引内存分配失败。');
+          try {
+            if (core.ccall('vp_index_export', 'number', ['number', 'number', 'number'], [ctx, ptr, bytes]) !== count) throw new Error('FFmpeg 包索引导出失败。');
+            entry.packets.append(heap().subarray(ptr, ptr + bytes), core.ccall('vp_tb_num', 'number', ['number'], [ctx]), core.ccall('vp_tb_den', 'number', ['number'], [ctx]));
+          } finally { core._free(ptr); }
+        }
+        if (entry.packets.summary.packetCount !== count) throw new Error('FFmpeg 播放与分析索引记录数不一致。');
+        entry.indexComplete = true;
+      }
       return {
         ...readRecovery(),
         ...decoderConcurrency(core, ctx),
@@ -376,6 +368,7 @@ async function init(payload: FfmpegCommands['init']['request'], onProgress: Medi
     return makeIndexResult(count, 'client', 1);
   } catch (error) {
     if (contexts.has(ctx)) throw error;
+    observations.delete(ctx);
     if (blobHandle) core.vpBlobs.delete(blobHandle);
     try { core.FS.unlink(path); } catch {
       /* best effort */
@@ -407,7 +400,7 @@ async function restoreThreads(ctx: number, index: number, threads: import('../po
   const entry = contexts.get(ctx), input = coreInput;
   if (!entry?.indexComplete || !input || !Number.isInteger(index) || index < 0 || index >= entry.ticks.length)
     throw new MediaOpenError('input', '线程恢复需要完整索引和有效目标帧。');
-  const oldCore = core, oldHeap = heap, releaseOld = releaseCore;
+  const oldCore = core, oldHeap = heap;
   const bytes = oldCore._vp_index_export_bytes(ctx), ptr = oldCore._malloc(bytes) >>> 0;
   if (bytes <= 0 || !ptr) throw new MediaOpenError('resource', '无法导出线程恢复所需的索引。');
   let records: Uint8Array;
@@ -431,10 +424,9 @@ async function restoreThreads(ctx: number, index: number, threads: import('../po
     }
     nextCtx = next.ccall('vp_create', 'number', [], []);
     if (!nextCtx) throw new MediaOpenError('resource', '无法创建线程恢复解码器。');
-    const tuner = createVvcTuner(next, nextHeap, nextCtx, typeof threads === 'object' ? threads.vvcTuning : undefined);
     if (entry.blobHandle) next.vpBlobs.set(entry.blobHandle, oldCore.vpBlobs.get(entry.blobHandle));
     else next.FS.writeFile(entry.path, oldCore.FS.readFile(entry.path));
-    const call = <T extends WasmReturn>(name: string, result: T, types: string[], args: unknown[]) => {
+    const call = (name: string, result: string | null, types: string[], args: unknown[]) => {
       next.vpDemuxError = undefined;
       const value = next.ccall(name, result, types, args), error = next.vpDemuxError;
       next.vpDemuxError = undefined;
@@ -464,25 +456,23 @@ async function restoreThreads(ctx: number, index: number, threads: import('../po
       || call('vp_last_ticks', 'i64', ['number'], [nextCtx]) !== target)
       throw new MediaOpenError('decode', '线程恢复未命中原始索引帧。');
     const frame = readWasmFrame(next, nextHeap, nextCtx);
-    contexts.delete(ctx);
-    contexts.set(nextCtx, { ...entry, indexSink: undefined, tuner });
-    input.timing.record = tuner?.recordInputWait;
+    const observed = observations.get(ctx);
+    contexts.delete(ctx); observations.delete(ctx);
+    contexts.set(nextCtx, { ...entry, indexSink: undefined });
+    if (observed) observations.set(nextCtx, observed);
     for (const alias of contextAliases.keys()) {
       if (alias === nextCtx) contextAliases.delete(alias);
       else contextAliases.set(alias, nextCtx);
     }
     if (ctx !== nextCtx) contextAliases.set(ctx, nextCtx);
-    core = next;
-    heap = nextHeap;
-    releaseCore = candidate.release;
-    committed = true;
-    try { oldCore._vp_destroy(ctx); } finally { releaseOld(); }
+    core = next; heap = nextHeap; committed = true;
+    oldCore.ccall('vp_destroy', null, ['number'], [ctx]);
     oldCore.vpBlobs.delete(entry.blobHandle);
     try { oldCore.FS.unlink(entry.path); } catch {}
     return { ctx: nextCtx, ...decoderConcurrency(next, nextCtx), frame };
   } finally {
     if (!committed) {
-      try { if (nextCtx) next._vp_destroy(nextCtx); } finally { candidate.release(); }
+      if (nextCtx) next.ccall('vp_destroy', null, ['number'], [nextCtx]);
       next.vpBlobs?.clear();
       try { next.FS.unlink(entry.path); } catch {}
     }
@@ -491,10 +481,16 @@ async function restoreThreads(ctx: number, index: number, threads: import('../po
 
 port.onmessage = async (event: { data: Request }) => {
   const message = event.data;
-  // Analysis requests may already be in flight when the main thread
+  // Cache/analysis requests may already be in flight when the main thread
   // receives the new context. They still refer to this same immutable source.
   if ('ctx' in message && typeof message.ctx === 'number') message.ctx = contextAliases.get(message.ctx) ?? message.ctx;
   const { id, type } = message;
+  if (type === 'peek-audio') {
+    const data = observations.get(message.ctx ?? 0)?.peek(message.offset, message.length);
+    const windows = message.windows ? observations.get(message.ctx ?? 0)?.cachedWindows() : undefined;
+    port.postMessage({ id, type: 'cached-bytes', data, windows }, data ? [data.buffer as ArrayBuffer] : []); return;
+  }
+  if (type === 'observe-audio') { observations.get(message.ctx)?.setEnabled(message.enabled); return; }
   if (type === 'init') indexRequestId = id;
   let readyContext: number | undefined;
   try {
@@ -558,18 +554,18 @@ port.onmessage = async (event: { data: Request }) => {
       const entry = contexts.get(ctx);
       if (contexts.delete(ctx)) {
         contextAliases.clear();
+        observations.delete(ctx);
         if (entry?.blobHandle) core.vpBlobs.delete(entry.blobHandle);
         try { core.FS.unlink(message.path); } catch {
           /* already gone */
         }
-        try { core._vp_destroy(ctx); } finally { releaseCore(); coreInput = undefined; }
+        core.ccall('vp_destroy', null, ['number'], [ctx]);
       }
       port.postMessage(reply(message, null));
     } else {
       throw new Error(`未知消息类型: ${type}`);
     }
   } catch (error) {
-    if (type === 'init' && !contexts.size) releaseCore?.();
     const errorMessage = error instanceof Error ? error.message : String(error);
     const stage = error instanceof MediaOpenError ? error.stage : undefined;
     if (type === 'init' && readyContext !== undefined) {

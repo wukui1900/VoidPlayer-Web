@@ -4,7 +4,7 @@ export type LibraryFileTarget = {rootId:string; directory:string};
 export type LibraryFileCommand =
   | {operation:'move'; sources:LibraryFileRef[]; target:LibraryFileTarget}
   | {operation:'rename'; source:LibraryFileRef; name:string}
-  | {operation:'delete'; sources:LibraryFileRef[]; recursive?:boolean};
+  | {operation:'delete'; sources:LibraryFileRef[]};
 export type LibraryFileResult = {
   results:{source:LibraryFileRef; destination?:{rootId:string; path:string}; ok:boolean; error?:string}[];
   indexRefreshed:boolean;

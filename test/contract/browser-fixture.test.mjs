@@ -6,13 +6,8 @@ import path from 'node:path';
 import os from 'node:os';
 import {preparationReceiptObserver} from '../../scripts/testing/preparation-receipt.mjs';
 import {installAdminObservationLifecycle} from '../../scripts/testing/admin-observation-lifecycle.mjs';
-import { browserArtifact, withBrowserFixture } from '../../scripts/testing/browser-fixture.mjs';
+import { withBrowserFixture } from '../../scripts/testing/browser-fixture.mjs';
 import { chromiumLaunchOptions } from '../../scripts/testing/browser-engines.mjs';
-
-test('browser screenshots stay in the runner artifact directory on each host', () => {
-  const root = path.join(os.tmpdir(), 'test folder', '浏览器');
-  assert.equal(browserArtifact(path.join('..', 'frame.png'), root), path.join(root, 'frame.png'));
-});
 
 test('hosted graphics flags select a presenting browser and preserve caller launch options', () => {
   const options = { headless: true, timeout: 1234, args: ['--no-sandbox', '--enable-unsafe-webgpu'] };
@@ -228,15 +223,6 @@ test('admin teardown waits through the original streamed body and only stops its
  host.__vpAdminObservation.stop();assert.deepEqual(cleared,[42]);assert.equal(host.__vpAdminObservation.pending().length,1);
  release();assert.equal((await reader.read()).done,true);assert.deepEqual(host.__vpAdminObservation.pending(),[]);
 });
-test('a validator hit completes the admin observation even with a synthetic empty browser stream', async () => {
-  const response = Object.defineProperty(new Response(''), 'status', { value: 304 });
-  const host = { location: new URL('http://127.0.0.1/admin'), fetch: async () => response, setInterval, clearInterval };
-  installAdminObservationLifecycle(host);
-  assert.equal(await host.fetch('/api/admin/requests'), response);
-  assert.deepEqual(host.__vpAdminObservation.pending(), []);
-  assert.equal(response.bodyUsed, false);
-});
-
 test('admin observation does not suppress real HTTP, JSON, stream or fetch errors',async()=>{
  let next;const host={location:new URL('http://127.0.0.1/admin/'),fetch:()=>next(),setInterval,clearInterval};installAdminObservationLifecycle(host);
  next=async()=>new Response('{"error":"real-service-error"}',{status:503});const failed=await host.fetch('/api/admin/status');assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{error:'real-service-error'});

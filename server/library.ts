@@ -4,7 +4,7 @@ import {mutateLibraryFiles,parseLibraryFileCommand} from './library-files.ts';
 import {LibraryRelocations} from './library-relocations.ts';
 import type {LibraryFileResult} from '../shared/service/library-files.ts';
 import {FrameIndexJobs} from './frame-index-jobs.ts';
-import type { IndexedLibraryEntry as LibraryEntry, LibraryBrowsePage, LibraryFolder, LibraryRoot, LibraryScanJob, LibraryScanStatus } from '../shared/service/library.ts';
+import type {LibraryScanStatus} from '../shared/service/admin.ts';
 import { AdminError } from './admin-error.ts';
 import { FrameIndexStore } from './frame-index-store.ts';
 import { ThumbnailJobs } from './thumbnail-jobs.ts';
@@ -22,13 +22,11 @@ import { LIBRARY_RECHECK_MS, LibraryScanScheduler } from './library-scheduler.ts
 export { mediaId } from './library-store.ts';
 export type { MediaRoot } from './library-store.ts';
 export { MEDIA_EXTENSIONS };
-export type { LibraryEntry };
+export interface LibraryEntry { id: string; name: string; root: string; rootIndex: number; size: number; lastModified: number; rootId?: string; version?: string; state?: string; storage?: 'provider' }
 export interface Library { roots: string[]; entries: LibraryEntry[]; truncated: boolean }
 interface IndexOptions { analysisCoreDir?:string; database?: string; coreDir?: string; ttlMs?: number; settleMs?: number; ioTimeoutMs?: number; watch?: boolean; debounceMs?: number; scanDelayMs?: number; scanBatchDelayMs?: number; scan?: typeof scanLibrary; now?: () => number }
 export interface BrowseQuery { rootId?: string; directory?: string; search?: string; recursive?: boolean; limit?: number; offset?: number; revision?: number }
-import { listProvider, providerVersion, verifyProvider, ProviderScanBudget, ProviderScanLimit,
-  type ProviderFile, type ProviderEntry, type ProviderSource } from './media-provider.ts';
-import { ProviderCatalog } from './provider-catalog.ts';
+import { listProvider, providerVersion, verifyProvider, type ProviderFile, type ProviderEntry, type ProviderSource } from './media-provider.ts';
 import {fileVersion} from './file-stat.ts';
 export {fileVersion} from './file-stat.ts';
 const parent = (name: string) => path.posix.dirname(name) === '.' ? '' : path.posix.dirname(name);
@@ -55,7 +53,6 @@ export class MediaLibraryIndex {
   private started = false;
   private resumeAt = 0;
   private scheduler: LibraryScanScheduler;
-  private providerCatalogs = new WeakMap<RootRecord, ProviderCatalog>();
   private providerLifetime = new AbortController();
   private providerProbes = new Set<Promise<void>>();
   private storageReads = new Set<Promise<unknown>>();
@@ -71,7 +68,7 @@ export class MediaLibraryIndex {
   private cancelGeneration = 0;
   private stopped = false;
   private closed = false;
-  private configuring?: Promise<void>;
+  private configuring = false;
   private fileMutation?:Promise<LibraryFileResult>;
   private relocations?:LibraryRelocations;
   private inventoryCache?:{revision:number;media:number;pending:number};
@@ -106,7 +103,7 @@ export class MediaLibraryIndex {
     this.scheduleAutomatic(0);
   }
   private scheduleAutomatic(delay = this.options.scanDelayMs ?? 250, idle = false) {
-    if (!this.started || this.closed || this.configuring || this.fileMutation || this.pending || this.storageReads.size) return;
+    if (!this.started || this.closed || this.configuring || this.pending || this.storageReads.size) return;
     if (this.timer) {
       if (!this.timerIdle || idle) return;
       clearTimeout(this.timer); this.timer = null; this.timerIdle = false;
@@ -114,7 +111,7 @@ export class MediaLibraryIndex {
     this.timerIdle = idle;
     this.timer = setTimeout(() => {
       this.timer = null; this.timerIdle = false;
-      if (this.fileMutation || this.pending || this.storageReads.size || !this.started || this.closed) return;
+      if (this.pending || this.storageReads.size || !this.started || this.closed) return;
       if (this.now() < this.resumeAt) { this.scheduleAutomatic(Math.min(1000, this.resumeAt - this.now()), false); return; }
       const scope = this.scheduler.next();
       if (!scope) { this.scheduleAutomatic(Math.min(this.options.ttlMs ?? LIBRARY_RECHECK_MS, 1000), true); return; }
@@ -139,10 +136,8 @@ export class MediaLibraryIndex {
         FROM media m JOIN roots r ON r.id=m.root_id WHERE r.active=1 AND m.state!='missing'`).get()!;
       this.inventoryCache={revision,media:Number(counts.media),pending:Number(counts.pending)};
     }
-    const job = (this.store.db.prepare('SELECT * FROM scan_jobs ORDER BY id DESC LIMIT 1').get() as LibraryScanJob | undefined) ?? null;
-    const rows = this.store.db.prepare('SELECT id,name,state,error,scanned_at AS scannedAt FROM roots WHERE active=1 ORDER BY name,id').all();
-    const roots = rows.map((row): LibraryRoot => {
-      const root = row as Pick<LibraryRoot, 'id' | 'name' | 'state' | 'error' | 'scannedAt'>;
+    const job = this.store.db.prepare('SELECT * FROM scan_jobs ORDER BY id DESC LIMIT 1').get() ?? null;
+    const roots = this.store.db.prepare('SELECT id,name,state,error,scanned_at AS scannedAt FROM roots WHERE active=1 ORDER BY name,id').all().map(root => {
       const space = this.storageSpace.get(String(root.id));
       const available = space && space.path === this.definitions.find(item => item.id === root.id)?.path
         && (root.state === 'ready' || root.state === 'scanning');
@@ -193,12 +188,12 @@ export class MediaLibraryIndex {
     return `"browse-${createHash('sha256').update(JSON.stringify([this.browseEpoch, revision, changes, external,
       query.rootId ?? '', directory, query.search ?? '', !!query.recursive, limit, offset, this.thumbnails.epoch, this.thumbnails.revision, state, this.status()])).digest('base64url')}"`;
   }
-  browse(query: BrowseQuery = {}): LibraryBrowsePage {
+  browse(query: BrowseQuery = {}) {
     const { revision, limit, offset, directory } = this.browseContext(query);
     const filters = ['r.active=1', "m.state!='missing'"], values: (string | number)[] = [];
     if (query.rootId) { filters.push('m.root_id=?'); values.push(query.rootId); }
     if (!query.recursive) { filters.push('m.parent=?'); values.push(directory); }
-    else if (directory) { filters.push('instr(m.path,?)=1'); values.push(directory + '/'); }
+    else if (directory) { filters.push("substr(m.path,1,?)=?"); values.push(directory.length + 1, directory + '/'); }
     if (query.search) { filters.push('instr(lower(m.path),lower(?))>0'); values.push(query.search.slice(0, 300)); }
     const where = filters.join(' AND ');
     const total = (this.store.db.prepare(`SELECT COUNT(*) AS total FROM media m JOIN roots r ON r.id=m.root_id WHERE ${where}`).get(...values) as { total: number }).total;
@@ -212,7 +207,7 @@ export class MediaLibraryIndex {
       return { ...entry, thumbnail: thumbKeys.has(`${entry.id}|${entry.version}`) };
     });
     // Folders have their own page so a large directory cannot bypass the media limit.
-    const folders = query.recursive ? [] : this.store.db.prepare(`SELECT d.root_id AS rootId,d.path,d.name FROM directories d JOIN roots r ON r.id=d.root_id WHERE r.active=1 AND d.path!='' AND d.parent=? ${query.rootId ? 'AND d.root_id=?' : ''} ${query.search ? 'AND instr(lower(d.name),lower(?))>0' : ''} ORDER BY d.name COLLATE NOCASE,d.path,d.root_id LIMIT ? OFFSET ?`).all(directory, ...(query.rootId ? [query.rootId] : []), ...(query.search ? [query.search.slice(0, 300)] : []), limit + 1, offset) as LibraryFolder[];
+    const folders = query.recursive ? [] : this.store.db.prepare(`SELECT d.root_id AS rootId,d.path,d.name FROM directories d JOIN roots r ON r.id=d.root_id WHERE r.active=1 AND d.path!='' AND d.parent=? ${query.rootId ? 'AND d.root_id=?' : ''} ${query.search ? 'AND instr(lower(d.name),lower(?))>0' : ''} ORDER BY d.name COLLATE NOCASE,d.path,d.root_id LIMIT ? OFFSET ?`).all(directory, ...(query.rootId ? [query.rootId] : []), ...(query.search ? [query.search.slice(0, 300)] : []), limit + 1, offset);
     return { entries, directories: folders.slice(0, limit), moreDirectories: folders.length > limit, total, offset, limit, revision, nextOffset: offset + limit < total || folders.length > limit ? offset + limit : null, thumbnailEpoch: this.thumbnails.epoch, thumbnailRevision: `${this.browseEpoch}:${this.thumbnails.revision}`, ...this.directoryState(query, directory), ...this.status() };
   }
   async list(force = false): Promise<Library> {
@@ -223,10 +218,9 @@ export class MediaLibraryIndex {
   refresh(): Promise<void> {
     if (this.configuring) return Promise.reject(new Error('媒体目录配置正在更新。'));
     if (this.closed) return Promise.reject(new Error('媒体索引已关闭。'));
-    if (this.fileMutation || (!this.pending && this.storageReads.size)) {
+    if (!this.pending && this.storageReads.size) {
       const generation = this.cancelGeneration;
-      const drained = this.fileMutation?.catch(() => {}) ?? Promise.allSettled([...this.storageReads]);
-      return drained.then(() => { if (generation === this.cancelGeneration) return this.refresh(); });
+      return Promise.allSettled([...this.storageReads]).then(() => { if (generation === this.cancelGeneration) return this.refresh(); });
     }
     if (this.pending) {
       const generation = this.cancelGeneration;
@@ -247,7 +241,7 @@ export class MediaLibraryIndex {
     return pending;
   }
   refreshDirectories(scopes: DirectoryScope[]) { return this.refreshScopes(scopes); }
-  private async refreshScopes(scopes: DirectoryScope[], rootOnly = false, fromMutation = false) {
+  private async refreshScopes(scopes: DirectoryScope[], rootOnly = false) {
     if (this.configuring) throw new Error('媒体目录配置正在更新。');
     if (this.closed) throw new Error('媒体索引已关闭。');
     if (rootOnly && this.options.scan) throw new Error('当前扫描适配器不支持单目录扫描。');
@@ -256,24 +250,20 @@ export class MediaLibraryIndex {
       if (!this.definitions.some(r => r.id === scope.rootId) || scope.directory.startsWith('/') || scope.directory.includes('\\') || scope.directory !== '' && scope.directory.split('/').some(p => !p || p.startsWith('.'))) throw new Error('无效的媒体目录。');
     }
     for (const scope of scopes) this.changes.add(scope);
-    while ((!fromMutation && this.fileMutation) || this.pending || this.storageReads.size) {
-      if (!fromMutation && this.fileMutation) await this.fileMutation.catch(() => {});
-      else await (this.pending ?? Promise.allSettled([...this.storageReads]));
+    while (this.pending || this.storageReads.size) {
+      await (this.pending ?? Promise.allSettled([...this.storageReads]));
       if (generation !== this.cancelGeneration) return;
     }
     if (!this.changes.size) return;
-    if (!rootOnly && (!this.ready || this.options.scan)) {
-      this.changes.clear();
-      return this.runScan();
-    }
+    if (!rootOnly && (!this.ready || this.options.scan)) return this.refresh();
     return this.runScan(this.changes.take());
   }
   private scheduleChanges() {
-    if (this.changeTimer || this.fileMutation || this.pending || this.storageReads.size || this.closed || this.stopped) return;
+    if (this.changeTimer || this.pending || this.storageReads.size || this.closed || this.stopped) return;
     // A fixed batching window also bounds latency under continuous writes.
     this.changeTimer = setTimeout(() => {
       this.changeTimer = null;
-      if (this.fileMutation || this.pending || this.storageReads.size || this.closed || this.stopped) return;
+      if (this.pending || this.storageReads.size || this.closed || this.stopped) return;
       if (this.started) {
         for (const scope of this.automaticChanges.take()) this.scheduler.hint(scope);
         this.scheduleAutomatic(0);
@@ -349,11 +339,10 @@ export class MediaLibraryIndex {
     }
     return learn || bound;
   }
-  private async *directoryPages(root: RootRecord, rootReal: string, relative: string, signal: AbortSignal,
-    budget: ProviderScanBudget | undefined, checked: () => Promise<void>)
+  private async *directoryPages(root: RootRecord, rootReal: string, relative: string, signal: AbortSignal, checked: () => Promise<void>)
     : AsyncGenerator<({kind:'file'|'directory'; name:string} | ProviderEntry)[]> {
     if (root.provider) {
-      yield* listProvider(root.provider, relative, signal, budget);
+      yield* listProvider(root.provider,relative,signal);
       return;
     }
     const absolute = await this.io(fs.realpath(path.join(rootReal,relative)),signal);
@@ -393,11 +382,7 @@ export class MediaLibraryIndex {
     const errorAt = (root: RootRecord, relative: string, error: unknown) => {
       if (signal.aborted) throw new DOMException('扫描已取消', 'AbortError');
       const code = String((error as NodeJS.ErrnoException).code ?? 'IO_ERROR'); errors++;
-      if (errors > 1000) return;
-      const message = error instanceof ProviderScanLimit ? error.message
-        : code === 'ESTORAGECHANGED' ? '文件系统已改变，保留索引并等待原存储挂载恢复'
-        : code === 'ESTORAGEUNVERIFIED' ? '升级后尚未核对到原媒体，保留索引并等待存储恢复' : '无法读取媒体存储';
-      db.prepare('INSERT INTO scan_errors(job_id,root_id,path,code,message) VALUES(?,?,?,?,?)').run(job, root.id, relative, code, message);
+      if (errors <= 1000) db.prepare('INSERT INTO scan_errors(job_id,root_id,path,code,message) VALUES(?,?,?,?,?)').run(job, root.id, relative, code, code === 'ESTORAGECHANGED' ? '文件系统已改变，保留索引并等待原存储挂载恢复' : code === 'ESTORAGEUNVERIFIED' ? '升级后尚未核对到原媒体，保留索引并等待存储恢复' : '无法读取媒体存储');
     };
     try {
       if (this.options.scan) {
@@ -430,17 +415,6 @@ export class MediaLibraryIndex {
           else { rootReal = await this.io(fs.realpath(root.path), signal); storageVerified = await this.checkStorage(root, signal); }
         }
         catch (error) { errorAt(root, '', error); offline = true; this.watchers?.resetRoot(root.id); }
-        const budget = root.provider ? new ProviderScanBudget() : undefined;
-        let catalog = this.providerCatalogs.get(root);
-        if (root.provider && !catalog) {
-          catalog = new ProviderCatalog(db, root.id);
-          this.providerCatalogs.set(root, catalog);
-        }
-        let limited = false;
-        const limitCatalog = (relative: string) => {
-          limited = true;
-          errorAt(root, relative, new ProviderScanLimit());
-        };
         for (const directory of offline ? [] : directories) {
           const scopeErrorsBefore = errors;
           const scope = { rootId: root.id, directory };
@@ -448,25 +422,23 @@ export class MediaLibraryIndex {
           const seenMedia = new Set<string>(), seenDirectories = new Set<string>();
           let unverifiedFiles = false;
           const stack = [directory];
-          while (stack.length && !limited) {
+          while (stack.length) {
             const relative = stack.pop()!;
             progress(root.id, relative);
-            const pages = this.directoryPages(root, rootReal, relative, signal, budget, async () => {
+            const pages = this.directoryPages(root,rootReal,relative,signal,async () => {
               storageVerified = await this.checkStorage(root,signal,mayBindEmpty);
             });
             let inspected = false;
-            while (!limited) {
+            for (;;) {
               let page;
               try { page = await pages.next(); }
               catch (error) {
                 errorAt(root,relative,error);
-                if (error instanceof ProviderScanLimit) limited = true;
-                else if (!relative || (error as NodeJS.ErrnoException).code === 'ESTORAGECHANGED') offline = true;
+                if (!relative || (error as NodeJS.ErrnoException).code === 'ESTORAGECHANGED') offline = true;
                 break;
               }
               if (page.done) break;
               if (!inspected) {
-                if (catalog && !catalog.reserveDirectory(relative)) { limitCatalog(relative); break; }
                 inspected = true;
                 visited++;
                 db.prepare('INSERT INTO directories(root_id,path,parent,name,generation) VALUES(?,?,?,?,?) ON CONFLICT(root_id,path) DO UPDATE SET generation=excluded.generation').run(root.id, relative, parent(relative), path.posix.basename(relative), job);
@@ -482,7 +454,6 @@ export class MediaLibraryIndex {
                 const name = relative ? relative + '/' + child.name : child.name;
                 if (child.kind === 'directory') {
                   if (shallow) {
-                    if (catalog && !catalog.reserveDirectory(name)) { limitCatalog(relative); break; }
                     seenDirectories.add(name);
                     writes.push(() => {
                       insertDirectory.run(root.id, name, relative, child.name, job);
@@ -495,9 +466,8 @@ export class MediaLibraryIndex {
                 if (!MEDIA_EXTENSIONS.includes(path.extname(name).toLowerCase())) continue;
                 if ('objectId' in child && root.provider) {
                   const version = providerVersion(root.provider,child);
-                  if (shallow) seenMedia.add(name);
+                  seenMedia.add(name);
                   const prior = priorVersion.get(root.id,name);
-                  if (!prior && catalog && !catalog.reserve()) { limitCatalog(relative); break; }
                   if (!shallow || prior?.version !== version || prior.state !== 'ready')
                     put(root,name,child.size,child.lastModified,version,'ready',JSON.stringify([child.objectId,child.revision,version]));
                   files++;
@@ -522,7 +492,7 @@ export class MediaLibraryIndex {
                 if (pending) this.settling.add({ rootId: root.id, directory: relative });
                 // Database errors fail the job, rather than being treated as a bad file.
                 const state = pending ? 'pending' : 'ready';
-                if (shallow) seenMedia.add(name);
+                seenMedia.add(name);
                 if (!shallow || prior?.fingerprint !== version || prior.state !== state)
                   put(root, name, stat.size, Math.round(stat.mtimeMs), version, state);
                 files++;
@@ -551,20 +521,18 @@ export class MediaLibraryIndex {
               const children = db.prepare("SELECT path FROM directories WHERE root_id=? AND parent=? AND path!=''").all(root.id, directory);
               for (const row of children) if (!seenDirectories.has(String(row.path))) {
                 const name = String(row.path), prefix = name + '/';
-                db.prepare("UPDATE media SET state='missing' WHERE root_id=? AND state!='missing' AND instr(path,?)=1")
-                  .run(root.id, prefix);
-                db.prepare('DELETE FROM directories WHERE root_id=? AND (path=? OR instr(path,?)=1)')
-                  .run(root.id, name, prefix);
-                catalog?.invalidate();
+                db.prepare("UPDATE media SET state='missing' WHERE root_id=? AND state!='missing' AND substr(path,1,?)=?")
+                  .run(root.id, prefix.length, prefix);
+                db.prepare('DELETE FROM directories WHERE root_id=? AND (path=? OR substr(path,1,?)=?)')
+                  .run(root.id, name, prefix.length, prefix);
                 this.scheduler.prune({ rootId: root.id, directory: name });
               }
             } else {
               const prefix = directory + '/';
-              const within = directory ? ' AND (path=? OR instr(path,?)=1)' : '';
-              const values = directory ? [directory, prefix] : [];
+              const within = directory ? ' AND (path=? OR substr(path,1,?)=?)' : '';
+              const values = directory ? [directory, prefix.length, prefix] : [];
               db.prepare("UPDATE media SET state='missing' WHERE root_id=? AND generation!=?" + within).run(root.id, job, ...values);
               db.prepare('DELETE FROM directories WHERE root_id=? AND generation!=?' + within).run(root.id, job, ...values);
-              catalog?.invalidate();
               this.scheduler.prune(scope);
             }
             if (this.watchers) {
@@ -574,7 +542,6 @@ export class MediaLibraryIndex {
           }
           this.scheduler.finish(scope, errors === scopeErrorsBefore, !shallow && errors === scopeErrorsBefore);
           this.activeDirectory = null;
-          if (limited) break;
         }
         if (offline) {
           this.scheduler.finish({ rootId: root.id, directory: '' }, false);
@@ -599,7 +566,6 @@ export class MediaLibraryIndex {
         }, this.options.settleMs ?? 1000); this.settleTimer.unref();
       }
     } catch (error) {
-      this.providerCatalogs = new WeakMap();
       progress();
       db.prepare('UPDATE scan_jobs SET state=?,finished_at=? WHERE id=?').run(signal.aborted ? 'cancelled' : 'failed', this.now(), job);
       db.prepare("UPDATE roots SET state=? WHERE active=1 AND state='scanning'").run(signal.aborted ? 'cancelled' : 'error');
@@ -607,7 +573,7 @@ export class MediaLibraryIndex {
     }
   }
   describe(id:string) { const row=this.store.find(id);return row?this.entry(row):null; }
-  metadata(id: string): LibraryEntry | null {
+  metadata(id: string) {
     const entry=this.describe(id);
     if (!entry) return null;
     let thumbnail = false;
@@ -655,20 +621,10 @@ export class MediaLibraryIndex {
       return real;
     } catch { return null; }
   }
-  /** The scan's caller observes its result. Independent writers need only
-   * the end of the scan and every filesystem read it may have left in flight. */
-  private async drainPriorScan() {
-    await this.pending?.catch(() => {});
-    await Promise.allSettled([...this.storageReads]);
-    if (this.closed) throw new AdminError(503, '服务正在关闭。', 'service-closed');
-  }
   async mutateFiles(body:unknown):Promise<LibraryFileResult> {
     if (this.closed||this.configuring||this.fileMutation) throw new AdminError(409,'媒体库正在处理其他文件操作或配置变更。','library-files-busy');
     const command=parseLibraryFileCommand(body);
     const operation=(async () => {
-      // The first await lets fileMutation become the admission gate. Do not
-      // cancel a user scan or let a watcher see a half-applied relocation.
-      await this.drainPriorScan();
       const sources=command.operation==='rename'?[command.source]:command.sources;
       const ids=new Set([...sources.map(source => source.rootId),...(command.operation==='move'?[command.target.rootId]:[])]);
       for (const id of ids) {
@@ -679,8 +635,8 @@ export class MediaLibraryIndex {
       }
       let relocations:LibraryRelocations|undefined;
       try {
-        const mutation=await mutateLibraryFiles(this.definitions.filter(root => !root.provider),command,fileVersion,planned => {
-          relocations = new LibraryRelocations(this.store.db, planned);
+        const mutation=await mutateLibraryFiles(this.definitions.filter(root => !root.provider),command,fileVersion,() => {
+          relocations=new LibraryRelocations(this.store.db,command);
         }, ref => {
           const row = this.store.db.prepare('SELECT version,fingerprint FROM media WHERE root_id=? AND path=?').get(ref.rootId,ref.path);
           if (!row || row.version !== ref.version) throw new AdminError(409,'文件版本已改变。','library-file-changed');
@@ -689,18 +645,13 @@ export class MediaLibraryIndex {
         await relocations!.approve(mutation,this.definitions);this.relocations=relocations;
         let indexRefreshed=true;
         const generation=this.cancelGeneration;
-        try {await this.refreshScopes(mutation.scopes, false, true);indexRefreshed=!this.closed&&generation===this.cancelGeneration;}
+        try {await this.refreshDirectories(mutation.scopes);indexRefreshed=!this.closed&&generation===this.cancelGeneration;}
         catch {indexRefreshed=false;}
         return {results:mutation.results,indexRefreshed};
       } finally {this.relocations=undefined;relocations?.dispose();}
     })();
     this.fileMutation=operation;
-    try { return await operation; }
-    finally {
-      this.fileMutation = undefined;
-      if (this.automaticChanges.size) this.scheduleChanges();
-      this.scheduleAutomatic();
-    }
+    try {return await operation;} finally {this.fileMutation=undefined;}
   }
   private indexReaders = new Set<()=>Promise<void>>();
   registerIndexReader(stop:()=>Promise<void>) {
@@ -716,7 +667,6 @@ export class MediaLibraryIndex {
     this.providerLifetime.abort();
     await closeResources('Media execution shutdown incomplete',[
       ['library file operations',()=>this.fileMutation?.catch(()=>{})],
-      ['library configuration', () => this.configuring],
       ['cover generation',()=>this.thumbnailJobs.close()],
       ['scan scheduling',()=>this.stop()],['library scan',()=>this.pending?.catch(()=>{})],
       ['storage reads',async()=>{await Promise.allSettled([...this.storageReads,...this.providerProbes]);}],
@@ -733,12 +683,12 @@ export class MediaLibraryIndex {
   async reconfigure(roots: MediaRoot[], persist: () => Promise<() => Promise<void>>) {
     if (this.closed || this.configuring || this.fileMutation) throw new AdminError(409,'媒体目录配置正在更新、文件操作未完成或服务已关闭。');
     const definitions = normalizeRoots(roots);
-    let drained!: () => void;
-    this.configuring = new Promise(resolve => { drained = resolve; });
+    this.configuring = true;
     const restart = this.started;
+    this.stop();
     try {
-      this.stop();
-      await this.drainPriorScan();
+      await this.pending;
+      await Promise.allSettled([...this.storageReads]);
       const rollback = await persist();
       try { this.store.configure(definitions); }
       catch (error) { await rollback(); throw error; }
@@ -746,8 +696,7 @@ export class MediaLibraryIndex {
       this.definitions.splice(0, this.definitions.length, ...definitions);
       this.roots.splice(0, this.roots.length, ...definitions.map(r => r.path));
     } finally {
-      this.configuring = undefined;
-      drained();
+      this.configuring = false;
       if (restart && !this.closed) this.start();
     }
   }

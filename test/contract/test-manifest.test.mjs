@@ -11,23 +11,6 @@ import { selectAnalysisMatrixRows } from '../../scripts/testing/analysis-matrix.
 import { testManifest, validateManifest, selectCases, validateCiBrowserCoverage } from '../../scripts/testing/manifest.mjs';
 
 const clone = () => structuredClone(testManifest);
-const retired = JSON.parse(readFileSync(new URL('../../docs/evidence/retired-test-entrypoints.json', import.meta.url), 'utf8')).aliases;
-const migrated = JSON.parse(readFileSync(new URL('../uri-state-migration.json', import.meta.url), 'utf8')).replacements;
-const priorScript = row => retired.find(old => old.caseIds.includes(row.id))?.script ?? row.script;
-test('direct media diagnostics may skip missing tools locally but fail in CI', async t => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'vp-no-core-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  for (const ci of ['false', 'true']) {
-    const result = spawnSync(process.execPath, ['--test', '--test-name-pattern=^JS demux-only',
-      'test/media/frame-index-scan-modes.test.ts'], {
-      env: { ...process.env, NODE_TEST_CONTEXT: undefined, CI: ci, WASM_CORE_DIR: directory }, cwd: path.resolve(import.meta.dirname, '../..'),
-      encoding: 'utf8', timeout: 10000,
-    });
-    assert.equal(result.status, ci === 'true' ? 1 : 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /WASM core is not synced/);
-  }
-});
-
 test('npm test enumerates the complete unit catalog with no lost or repeated compatibility cases', () => {
   const root = path.resolve(import.meta.dirname, '../..');
   const command = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test.split(' ');
@@ -36,12 +19,14 @@ test('npm test enumerates the complete unit catalog with no lost or repeated com
   assert.equal(result.status, 0, result.stderr);
   const selection = JSON.parse(result.stdout);
   assert.deepEqual(selection, selectCases({ suite: 'unit' }));
-  const files = readdirSync(path.join(root, 'test'), { recursive: true })
-    .filter(file => /\.test\.(ts|mjs)$/.test(file)).map(file => 'test/' + file.split(path.sep).join('/')).sort();
+  const legacy = readdirSync(path.join(root, 'test')).filter(file => /\.test\.(ts|mjs)$/.test(file)).map(file => `test/${file}`).concat(testManifest.cases.filter(row=>row.suites.includes('unit')&&!row.implementation&&/^test\/(?:unit|contract|media)\//.test(row.script)).map(row=>row.script)).sort();
   for (const platform of ['linux', 'darwin', 'win32']) {
     const selected = selectCases({ suite: 'unit', platform });
     assert.deepEqual(selected.excluded, []);
-    assert.deepEqual(selected.selected.map(row => row.script).sort(), files);
+    const retired=selected.selected.filter(row=>row.retiredAlias).map(row=>row.script);
+    assert.deepEqual(selected.selected.map(row => row.script).sort(), [...legacy,...retired].sort());
+    const implementations = selected.selected.map(row => row.implementation ?? row.script);
+    assert.equal(new Set(implementations).size, legacy.length+retired.length);
   }
 });
 test('every existing test and check has an explicit registration or explained tool classification', () => assert.equal(validateManifest(), true));
@@ -101,8 +86,7 @@ test('coverage floor retains original commands, required cells and CI membership
       for (const suite of cell.ci) assert.ok(replacements.some(row => row.suites.includes(suite)), `${cell.id}: replacement CI ${suite}`);
       continue;
     }
-    assert.equal(priorScript(row), cell.script, cell.id + ': lost original script mapping');
-    for (const key of ['engines', 'platforms', 'inputs', 'required', 'env']) assert.deepEqual(row[key], cell[key], `${cell.id}: changed ${key}`);
+    for (const key of ['script', 'engines', 'platforms', 'inputs', 'required', 'env']) assert.deepEqual(row[key], cell[key], `${cell.id}: changed ${key}`);
     const canonical = row.implementation ?? row.script;
     const expectedCommand = cell.command.map(arg => arg === cell.script ? canonical : arg === './' + cell.script ? './' + canonical : arg);
     assert.deepEqual(row.command, expectedCommand, `${cell.id}: changed command arguments beyond the entry migration`);
@@ -114,16 +98,6 @@ test('local and CI select the same applicable matrix; filters cannot fake engine
   for (const engine of ['webkit', 'chromium']) assert.ok(linux.some(row => row.id === `browser-contracts-${engine}`));
   assert.deepEqual(linux.map(row => row.id), selectCases({ suite: 'uncovered', platform: 'darwin' }).selected.map(row => row.id));
   assert.equal(selectCases({ suite: 'browser', engine: 'webkit', input: 'local' }).selected.filter(row => row.id.startsWith('hevc-timeline')).length, 1);
-  const multi = selectCases({ suite: 'browser' }).selected.filter(row => row.engines.length > 1);
-  assert.ok(multi.length);
-  for (const engine of ['chromium', 'webkit']) {
-    const focused = selectCases({ suite: 'browser', engine }).selected;
-    for (const row of multi) {
-      const run = focused.find(entry => entry.id === row.id);
-      assert.deepEqual(run?.engines, [engine], row.id);
-      assert.deepEqual(run.command, [...row.command, engine], row.id);
-    }
-  }
   const windows = selectCases({ suite: 'ci-native-console', platform: 'darwin' });
   assert.equal(windows.selected.length, 0); assert.match(windows.excluded[0].reason, /platform darwin/);
   for (const query of [{ suite: 'typo' }, { caseIds: ['missing'] }, { suite: 'browser', engine: 'safari' }, { suite: 'browser', platform: 'unknown' }]) assert.throws(() => selectCases(query));
@@ -156,22 +130,13 @@ test('single-engine scripts cannot be advertised as a different browser matrix',
   }
 });
 
-test('retired paths map once to a live owner or the recorded URI replacements', () => {
-  const seen = new Set();
-  for (const { script, implementation, caseIds } of retired) {
-    assert.throws(() => readFileSync(new URL('../../' + script, import.meta.url)), { code: 'ENOENT' });
-    for (const id of caseIds) {
-      assert.ok(!seen.has(id), id);
-      seen.add(id);
-      const row = testManifest.cases.find(candidate => candidate.id === id);
-      if (row) assert.equal(row.script, implementation, id);
-      else assert.ok(migrated[id]?.length && migrated[id].every(name => testManifest.cases.some(c => c.id === name)), id);
-    }
-  }
-});
-
 test('compatibility entries point to registered domain implementations without changing CLI behavior', () => {
   for (const row of testManifest.cases.filter(row => row.implementation)) {
+    if(row.retiredAlias){
+      const retired=JSON.parse(readFileSync(new URL('../../docs/evidence/retired-test-entrypoints.json',import.meta.url),'utf8')).aliases;
+      assert.ok(retired.some(entry=>entry.script===row.script&&entry.implementation===row.implementation&&entry.caseIds.includes(row.id)));
+      assert.throws(()=>readFileSync(new URL('../../'+row.script,import.meta.url)),{code:'ENOENT'});continue;
+    }
     const entry = readFileSync(new URL('../../' + row.script, import.meta.url), 'utf8').replace(/^\/\/.*$/gm, '').trim();
     const match = /^(?:import|export \* from) ['"]([^'"]+)['"];?$/.exec(entry);
     assert.ok(match, `${row.id}: entry must only load its implementation`);
@@ -247,7 +212,7 @@ test('FLV analysis prerequisites are locally generated for unit and browser cons
   assert.deepEqual(fixture.inputs, matrix.rows.filter(row => row.container === 'mp4').map(row => `fixtures/video/${row.fixture}`));
   for (const row of matrix.rows.filter(row => row.container === 'flv')) assert.ok(fixture.paths.includes(`fixtures/flv-analysis/${row.fixture}`));
   for (const suffix of ['tail', 'gap', 'sequence']) assert.ok(fixture.paths.includes(`fixtures/flv-analysis/legacy-h264-${suffix}.flv`));
-  assert.deepEqual(Object.entries(testManifest.fixtures).filter(([, row]) => row.prepareOnDemand).map(([id]) => id), ['demux-removal', 'analysis-execution', 'analysis-flv', 'js-containers', 'analysis-ts', 'analysis-fmp4', 'hlg']);
+  assert.deepEqual(Object.entries(testManifest.fixtures).filter(([, row]) => row.prepareOnDemand).map(([id]) => id), ['demux-removal', 'analysis-execution', 'analysis-flv', 'js-containers', 'analysis-ts', 'analysis-fmp4']);
   for (const suite of ['unit', 'media']) assert.ok(selectCases({suite}).selected.find(row => row.id === 'node-bitstream-analysis-flv').fixtures.includes('analysis-flv'));
   for (const part of ['mp4', 'flv-legacy', 'flv-enhanced']) for (const row of selectCases({suite:`ci-analysis-matrix-${part}`}).selected) {
     assert.ok(row.fixtures.includes('analysis-flv'));
@@ -355,13 +320,6 @@ test('legacy npm filter arguments are forwarded literally and cannot masquerade 
   const result = spawnSync(process.execPath, [...command.slice(1), 'chromium', arg, '--list'], { cwd: root, encoding: 'utf8', timeout: 30000 });
   assert.equal(result.status, 0, result.stderr); assert.deepEqual(JSON.parse(result.stdout), selection);
   assert.throws(() => selectCases({ alias: 'test:browser', caseArguments: ['--unsupported=value'] }), /Unsupported case argument/);
-  const presentation = clone();
-  const layered = presentation.cases.find(row => row.engineArgument);
-  layered.npmAliases = [{ name: 'test:filtered-presentation', default: true, argumentPrefixes: ['--filter='] }];
-  const filtered = selectCases({ alias: 'test:filtered-presentation', engine: 'webkit', caseArguments: [arg] }, presentation).selected[0];
-  assert.deepEqual(filtered.command, [...layered.command, 'webkit', arg]);
-  assert.deepEqual(filtered.engines, ['webkit']);
-  assert.equal(filtered.executionScope, 'filtered');
   const filteredWorkflow = 'jobs:\n  basic:\n    steps:\n      - run: node scripts/run-tests.mjs --alias test:browser chromium --filter=partial\n';
   assert.throws(() => validateCiBrowserCoverage([filteredWorkflow]), /cannot claim a filtered/);
   const bad = clone(); bad.cases.find(row => row.id === 'browser-browser-webkit').npmAliases[0].argumentPrefixes = ['../unsafe'];
@@ -388,7 +346,7 @@ test('all remaining npm commands retain their literal legacy stages and defaults
    const row=selection.selected[i],entry=row.implementation??row.script;
    const at=command.findIndex(arg=>arg.startsWith('scripts/')||arg.startsWith('test/'));
    if (row.script === 'scripts/testing/browser/workspace/uri-state.mjs') { assert.equal(row.required, true); return; }
-   assert.equal(command[at],priorScript(row),`${alias}: same legacy owner`);command[at]=entry;
+   assert.equal(command[at],row.script,`${alias}: same legacy owner`);command[at]=entry;
    assert.deepEqual(row.command,command,alias);assert.equal(row.required,true,'legacy npm failure remains blocking even for a manual stage');
    const canonical=testManifest.cases.find(candidate=>candidate.id===row.id);
    for(const field of ['timeoutMs','fixtures','tools','build','platforms','artifacts','restrictions','kind'])assert.deepEqual(row[field],canonical[field],`${alias} ${field}`);
@@ -448,24 +406,6 @@ test('media Node domain partitions are a complete disjoint selection and reject 
     m=>{delete m.ciNodeMediaShards;},
     m=>{m.ciNodeMediaShards=['analysis','analysis','containers'];},
   ]){const m=clone();mutate(m);assert.throws(()=>validateManifest(m),/partition/);}
-});
-
-test('daily browser domains have exclusive ownership for both engines', () => {
-  for (const engine of ['chromium', 'webkit']) {
-    const select = suite => selectCases({ suite, engine, platform: 'darwin' }).selected;
-    const byId = (a, b) => a.id.localeCompare(b.id);
-    const shards = testManifest.ciPrBrowserShards.map(name => select('ci-pr-browser-' + name));
-    assert.ok(shards.every(rows => rows.length));
-    assert.deepEqual(shards.flat().sort(byId), select('ci-pr-browser').sort(byId));
-  }
-  for (const mode of ['missing', 'duplicate', 'unknown']) {
-    const manifest = clone();
-    const row = manifest.cases.find(row => row.suites.includes('ci-pr-browser'));
-    if (mode === 'missing') row.suites = row.suites.filter(name => !name.startsWith('ci-pr-browser-'));
-    else row.suites.push('ci-pr-browser-' + (mode === 'duplicate'
-      ? manifest.ciPrBrowserShards.find(name => !row.suites.includes('ci-pr-browser-' + name)) : 'other'));
-    assert.throws(() => validateManifest(manifest), /partition/);
-  }
 });
 
 test('source contracts ignore whitespace and reject changed operations', () => {

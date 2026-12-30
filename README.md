@@ -40,9 +40,7 @@ VoidPlayer Web 是一个视频评审工具，适合对比不同编码或处理�
 
 ## 能做什么
 
-- **多轨对比**支持最多八轨（A–H）同步播放，可并排、网格或双轨分屏显示，也可调整轨道顺序与时间偏移。
-  - 分屏时，鼠标在把手上停留 2 秒会出现圆形按钮。点击依次查看前两条可见轨道的整帧，拖动恢复分屏。键盘聚焦把手后可按 Enter 切换，按 Esc 返回。
-  - 编辑子轨道偏移时，按 ← 或 → 把该轨道的上一帧或下一帧对齐到当前播放位置。输入框自动填入毫秒值，正值延后，负值提前。按 Enter 或移开焦点保留结果，按 Esc 撤销本次编辑。
+- **多轨对比**：最多八轨（A–H）同步播放，支持并排、网格、双轨分屏擦拭、轨道排序和时间偏移。
 - **逐帧检查**：前后逐帧、时间定位、平移缩放、像素取样与截图。
 - **评审标注**：文字和矢量绘图、回复与解决状态、标注卡片及帧缩略图。
 - **媒体分析**：编码与色彩信息、码率和包统计，以及支持范围内的 NAL、GOP、参考关系和块/QP 分析。
@@ -75,9 +73,6 @@ VoidPlayer Web 是一个视频评审工具，适合对比不同编码或处理�
 
 打开 `http://127.0.0.1:5180/`。运行包无需安装 Node.js、Bun 或 FFmpeg，数据保存在程序旁边的 `data/`。媒体库配置、局域网 HTTPS 和更新步骤见[便携运行说明](deploy/standalone.md)；桌面安装见[安装与离线使用](deploy/web-app.md)。
 
-打开 `/admin` 可查看服务负载、编辑媒体目录、按类型清理缓存、查看标注和日志、测速或调整分析资源。
-媒体库的详细视图会显示当前片源版本的标注数，回收站中的标注不计入。窄屏上查看标注或日志详情后，点“返回列表”即可回到选中项。
-
 ## 开发
 
 需要 **Node.js 24+**。播放 core 和分析 core 来自独立的 [VoidPlayer-FFmpeg-Build](https://github.com/Nakiha/VoidPlayer-FFmpeg-Build/tree/wasm-n9.0.2-unified) 仓库。
@@ -87,15 +82,13 @@ VoidPlayer Web 是一个视频评审工具，适合对比不同编码或处理�
 
 ```sh
 npm ci
-npm run sync-wasm-core
-npm run sync-analysis-core
+bash scripts/sync-wasm-core.sh
+bash scripts/sync-analysis-core.sh
 cp voidplayer.config.example.json voidplayer.config.json
 npm run dev
 ```
 
-两个同步命令都可以直接在 PowerShell 和 Bash 中运行。默认从相邻的解码器仓库读取产物，也可通过 `WASM_CORE_DIR`、`ANALYSIS_CORE_DIR` 指定目录，或在命令后加 `-- "目录路径"`。原有 Bash 入口继续可用。
-
-配置中的 `mediaRoots` 指向本机媒体目录；默认 QA 样片目录可通过 `bash scripts/sync-samples.sh` 填充。
+同步脚本默认从相邻的解码器仓库读取产物，也可分别通过 `WASM_CORE_DIR`、`ANALYSIS_CORE_DIR` 指定目录。配置中的 `mediaRoots` 指向本机媒体目录；默认 QA 样片目录可通过 `bash scripts/sync-samples.sh` 填充。
 
 开发页面默认位于 `http://127.0.0.1:5178/`，媒体 API 位于 `5180`。
 

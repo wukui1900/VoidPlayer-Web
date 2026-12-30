@@ -1,5 +1,3 @@
-import { cssDurationMs } from './css-time.ts';
-
 /** One delegated tooltip for static and dynamically created controls, including dialogs. */
 export function installTooltips(scope: HTMLElement = document.body) {
   const lifecycle = new AbortController();
@@ -15,7 +13,7 @@ export function installTooltips(scope: HTMLElement = document.body) {
   let pointerFocus = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let leaving: ReturnType<typeof setTimeout> | undefined;
-  const delay = cssDurationMs(getComputedStyle(document.documentElement).getPropertyValue('--tooltip-delay'), 350);
+  const delay = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tooltip-delay')) || 350;
   function migrate(root: Element) {
     const elements = root.matches('[title]') ? [root, ...root.querySelectorAll('[title]')] : [...root.querySelectorAll('[title]')];
     for (const el of elements) {
@@ -25,38 +23,25 @@ export function installTooltips(scope: HTMLElement = document.body) {
     }
   }
   migrate(scope);
-  const filenameOf = (control: HTMLElement) => {
-    if (control.matches('.source-remove, .source-meta-time[data-tooltip], .source-annotation-count')) return null;
-    return control.matches('.filename') ? control
-      : control.querySelector<HTMLElement>('.filename') ?? control.closest('.source-row')?.querySelector<HTMLElement>('.filename');
-  };
-  const sizing = new ResizeObserver(() => { if (anchor && timer === undefined) show(true); });
-  const displayWatch = new MutationObserver(() => { if (anchor && timer === undefined) show(true); });
-  function conceal() {
+  const filenameOf = (control: HTMLElement) => control.matches('.source-remove, .source-meta-time[data-tooltip]') ? null : control.matches('.filename') ? control
+    : control.querySelector<HTMLElement>('.filename') ?? control.closest('.source-row')?.querySelector<HTMLElement>('.filename');
+  const sizing = new ResizeObserver(() => { if (anchor && !popup.hidden) show(true); });
+  function hide() {
+    clearTimeout(timer); clearTimeout(leaving); sizing.disconnect();
     if (anchor) {
       const ids = (anchor.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(id => id && id !== popup.id);
       if (ids.length) anchor.setAttribute('aria-describedby', ids.join(' ')); else anchor.removeAttribute('aria-describedby');
     }
+    anchor = null;
     if (popup.matches(':popover-open')) popup.hidePopover();
     popup.hidden = true;
-  }
-  function hide() {
-    clearTimeout(timer);
-    timer = undefined;
-    clearTimeout(leaving);
-    sizing.disconnect();
-    displayWatch.disconnect();
-    conceal();
-    anchor = null;
   }
   const menuOpen = () => !!document.querySelector('.popup-menu:popover-open, .header-actions[popover]:popover-open');
   function show(reposition = false) {
     if (anchor?.hasAttribute('data-tooltip-suppressed')) { hide(); return; }
+    const filename = anchor && filenameOf(anchor);
+    if (filename && filename.scrollWidth <= filename.clientWidth) { hide(); return; }
     if (menuOpen() || !anchor?.isConnected || !anchor.getClientRects().length || document.body.classList.contains('sorting-tracks')) { hide(); return; }
-    const filename = filenameOf(anchor);
-    // Keep observing the hovered label. A panel resize can truncate it again
-    // while the pointer stays over the same metadata element.
-    if (filename && filename.scrollWidth <= filename.clientWidth && !filename.hasAttribute('data-display')) { conceal(); return; }
     // Visible content is not an instruction. Never echo filenames, field values,
     // or complete accessible names of data rows into a generic tooltip.
     const text = anchor.dataset.tooltip || (!anchor.textContent?.trim() ? anchor.getAttribute('aria-label') : null);
@@ -85,9 +70,9 @@ export function installTooltips(scope: HTMLElement = document.body) {
     if (control === anchor) { clearTimeout(leaving); return; }
     hide(); anchor = control;
     const filename = filenameOf(control);
-    if (filename) { sizing.observe(filename); displayWatch.observe(filename, { attributes: true, attributeFilter: ['data-display'] }); }
+    if (filename) sizing.observe(filename);
     // Focus can be dispatched inside another popover's show operation.
-    timer = setTimeout(() => { timer = undefined; show(); }, event.type === 'focusin' ? 0 : delay);
+    timer = setTimeout(show, event.type === 'focusin' ? 0 : delay);
   }
   const observer = new MutationObserver(records => {
     for (const record of records) {

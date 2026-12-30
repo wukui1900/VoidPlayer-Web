@@ -71,7 +71,7 @@ export async function openMp4AnalysisInput(
       );
     const configurations = await readMp4Configurations(
       { size: reader.size, read, readMetadata } as RangeReader,
-      track,
+      track.id,
       250000,
       true,
     );

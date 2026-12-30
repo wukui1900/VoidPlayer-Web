@@ -6,16 +6,12 @@ export interface PacketPicture {
   configuration: number;
   stream: string;
 }
-export type PacketInspection = { singlePicture: boolean; closedRandomAccess: boolean; reason?: string; vclNalUnits?: number };
-export type InspectedPacket = { bytes: Uint8Array; picture: PacketInspection };
-
 export function inspectPacketPicture(
   codec: string,
   description: Uint8Array,
   bytes: Uint8Array,
   observeVcl?: (nalUnits: number) => void,
-  framing?: ReturnType<typeof nalRanges>,
-): PacketInspection {
+): { singlePicture: boolean; closedRandomAccess: boolean; reason?: string } {
   const fail = (reason: string) => ({
     singlePicture: false,
     closedRandomAccess: false,
@@ -42,7 +38,7 @@ export function inspectPacketPicture(
   }
   if (!['h264','hevc','vvc'].includes(codec) || !bytes.length) return fail('unsupported-codec');
   let ranges: ReturnType<typeof nalRanges>;
-  try { ranges = framing ?? nalRanges(codec, description, bytes); } catch { return fail('truncated-nal'); }
+  try { ranges = nalRanges(codec, description, bytes); } catch { return fail('truncated-nal'); }
   let pictures = 0, vcl = 0, closed = false;
   for (const {offset: start, size: length} of ranges) {
     if (codec === "h264") {

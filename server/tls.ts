@@ -1,4 +1,7 @@
-import { X509Certificate, createPrivateKey, randomBytes, randomUUID } from 'node:crypto';
+import 'reflect-metadata';
+import { X509CertificateGenerator, BasicConstraintsExtension, KeyUsagesExtension, KeyUsageFlags,
+  ExtendedKeyUsageExtension, SubjectAlternativeNameExtension, SubjectKeyIdentifierExtension, AuthorityKeyIdentifierExtension } from '@peculiar/x509';
+import { X509Certificate, createPrivateKey, randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import { isIP } from 'node:net';
 import { readFile, writeFile, mkdir, rename, link, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -26,6 +29,7 @@ export function parseTls(value: unknown, base: string): TlsConfig | null {
   throw new Error('tls 请设置 hosts 地址列表，或同时设置 certFile 与 keyFile。');
 }
 
+const crypto = webcrypto as unknown as Crypto;
 const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
 const signingAlgorithm = { name: 'ECDSA', hash: 'SHA-256' };
 const day = 86400000;
@@ -48,13 +52,6 @@ function checkPair(cert: string, key: string) {
   return parsed;
 }
 
-// The issuer needs reflection metadata during module initialization. Keep both
-// off the startup path when the existing authority and leaf can be reused.
-async function loadIssuer() {
-  await import('reflect-metadata');
-  return import('@peculiar/x509');
-}
-
 /** Generates certificates inside data/tls, with no openssl or system trust-store writes. */
 export async function prepareTls(config: TlsConfig, dataDir: string) {
   if ('certFile' in config) {
@@ -62,15 +59,11 @@ export async function prepareTls(config: TlsConfig, dataDir: string) {
     checkPair(cert, key);
     return { cert, key, ca: undefined as string | undefined, caFile: undefined as string | undefined, fingerprint: new X509Certificate(cert).fingerprint256, hosts: [] as string[] };
   }
-  const { crypto } = globalThis;
   const hosts = [...new Set([...config.hosts.map(tlsHost), 'localhost', '127.0.0.1', '::1'])].sort();
   const directory = path.join(dataDir, 'tls');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const authorityFile = path.join(directory, 'authority.json');
-  let authorityText = await readOptional(authorityFile);
-  if (authorityText === null) {
-    const { X509CertificateGenerator, BasicConstraintsExtension, KeyUsagesExtension, KeyUsageFlags,
-      SubjectKeyIdentifierExtension } = await loadIssuer();
+  if (await readOptional(authorityFile) === null) {
     const keys = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
     const cert = await X509CertificateGenerator.createSelfSigned({ name: `CN=VoidPlayer Local CA ${randomBytes(6).toString('hex')}`,
       keys, serialNumber: serial(), signingAlgorithm, notBefore: new Date(Date.now() - day), notAfter: new Date(Date.now() + 3650 * day),
@@ -79,14 +72,13 @@ export async function prepareTls(config: TlsConfig, dataDir: string) {
     const authority = { cert: cert.toString('pem'), key: pem('PRIVATE KEY', await crypto.subtle.exportKey('pkcs8', keys.privateKey)) };
     try { await atomicWrite(authorityFile, JSON.stringify(authority), true); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-    authorityText = await readFile(authorityFile, 'utf8');
   }
   // Never silently replace an existing authority: clients already trust its fingerprint.
-  const authority = JSON.parse(authorityText) as { cert: string; key: string };
+  const authority = JSON.parse((await readFile(authorityFile, 'utf8'))) as { cert: string; key: string };
   const ca = checkPair(authority.cert, authority.key);
   if (!ca.ca || !ca.verify(ca.publicKey)) throw new Error('本地 TLS CA 无效，请检查 data/tls/authority.json。');
   const caFile = path.join(directory, 'voidplayer-ca.crt');
-  if (await readOptional(caFile) !== authority.cert) await atomicWrite(caFile, authority.cert);
+  await atomicWrite(caFile, authority.cert);
   const leafFile = path.join(directory, 'server.json');
   const previous = await readOptional(leafFile);
   let leaf: { cert: string; key: string; hosts: string[] } | null = previous ? JSON.parse(previous) : null;
@@ -96,8 +88,6 @@ export async function prepareTls(config: TlsConfig, dataDir: string) {
     else checkPair(leaf.cert, leaf.key);
   }
   if (!leaf) {
-    const { X509CertificateGenerator, BasicConstraintsExtension, KeyUsagesExtension, KeyUsageFlags, ExtendedKeyUsageExtension,
-      SubjectAlternativeNameExtension, SubjectKeyIdentifierExtension, AuthorityKeyIdentifierExtension } = await loadIssuer();
     const keys = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
     const signingKey = await crypto.subtle.importKey('pkcs8', createPrivateKey(authority.key).export({ format: 'der', type: 'pkcs8' }), algorithm, false, ['sign']);
     const cert = await X509CertificateGenerator.create({ subject: 'CN=VoidPlayer', issuer: ca.subject.replaceAll('\n', ','), publicKey: keys.publicKey,

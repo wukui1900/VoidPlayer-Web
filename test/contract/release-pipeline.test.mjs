@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, chmod, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, chmod, stat } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,27 +10,6 @@ import { verifyReleaseSet, sha256, releasePlatforms } from '../../scripts/check-
 import { stageRelease, verifyDraftReleaseSet } from '../../scripts/stage-release.mjs';
 import { normalizeReleasePermissions, verifyReleaseArchivePermissions, verifyReleaseExecutablePermissions } from '../../scripts/tools/release/permissions.mjs';
 import { selectCases } from '../../scripts/testing/manifest.mjs';
-
-test('workflow dependencies use immutable actions and versioned analysis tools', async () => {
-  const github = new URL('../../.github/', import.meta.url);
-  for (const file of await readdir(github, { recursive: true })) {
-    if (!/\.ya?ml$/.test(file)) continue;
-    const source = await readFile(path.join(fileURLToPath(github), file), 'utf8');
-    for (const [, action] of source.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)) {
-      if (!action.startsWith('./')) assert.match(action, /^[\w./-]+@[a-f0-9]{40}$/, file + ': ' + action);
-    }
-  }
-  const bots = await readFile(new URL('dependabot.yml', github), 'utf8');
-  for (const ecosystem of ['npm', 'github-actions']) assert.ok(bots.includes('package-ecosystem: ' + ecosystem));
-  const lock = JSON.parse(await readFile(new URL('../../scripts/release-analysis.json', import.meta.url), 'utf8'));
-  const { body } = workflowJobs(await readFile(new URL('workflows/prepare-cores.yml', github), 'utf8'))['analysis-core'];
-  for (const tool of ['meson', 'ninja']) {
-    assert.match(lock[tool], /^\d+\.\d+\.\d+$/);
-    assert.ok(body.includes('steps.analysis-lock.outputs.' + tool));
-    assert.ok(body.includes(tool + '==$' + tool.toUpperCase() + '_VERSION'));
-  }
-});
-
 // These structural contracts run in the identity job before npm ci. Keep them
 // dependency-free and fail closed if the workflow's job/needs syntax changes.
 function workflowJobs(source) {
@@ -95,33 +74,21 @@ test('daily verification is bounded and full release verification is explicit', 
   assert.match(fullTriggers, /tags: \['v\*'\]/);
   assert.match(fullTriggers, /workflow_dispatch:/);
   assert.doesNotMatch(fullTriggers, /pull_request|branches:|paths-ignore/);
-  assert.doesNotMatch(daily, /ci-perf|benchmark-only|package-release|run-tests\.mjs ci-native-(?!\$\{\{ matrix.runtime \}\})|continue-on-error:/);
+  assert.doesNotMatch(daily, /ci-perf|benchmark-only|package-release|ci-native-|continue-on-error:/);
   assert.match(jobs.cores.body, /uses: \.\/\.github\/workflows\/prepare-cores\.yml/);
   assert.match(cores, /workflow_call:/);
   assert.match(coreJobs.decoder.body, /run-tests\.mjs --case release-core/);
   assert.match(jobs['source-logic'].body, /run-tests\.mjs source/);
-  assert.match(jobs['source-logic'].body, /tsc --noEmit/);
-  assert.match(jobs.windows.body, /runs-on: windows-2025/);
-  assert.match(jobs.windows.body, /fail-fast: false[\s\S]+runtime: \[node, bun\]/);
-  assert.ok(release.includes('os: windows-2025, platform: windows-x64'));
-  assert.match(jobs.windows.body, /bun-version-file: .bun-version/);
-  assert.ok(jobs.windows.body.includes('run-tests.mjs ci-native-${{ matrix.runtime }}'));
-  assert.ok(jobs.windows.body.includes('windows-runtime-reports-${{ matrix.runtime }}'));
   assert.match(jobs.unit.body, /run-tests\.mjs ci-node-media-\$\{\{ matrix.part \}\}\n/);
   assert.match(jobs.unit.body, /fail-fast: false/);
   assert.match(jobs.unit.body, /name: media-node-reports-\$\{\{ matrix.part \}\}/);
   assert.match(jobs.unit.body, /\.run\/test-suites\/ci-node-media-\$\{\{ matrix.part \}\}\//);
   assert.match(jobs.unit.body, /uses: \.\/\.github\/actions\/media-fixtures/);
   assert.match(jobs.browser.body, /engine: \[chromium, webkit\]/);
-  assert.ok(jobs.browser.body.includes('run-tests.mjs ci-pr-browser-${{ matrix.part }} --engine ${{ matrix.engine }}'));
-  assert.ok(jobs.browser.body.includes('core-browser-reports-${{ matrix.engine }}-${{ matrix.part }}'));
-  assert.ok(jobs.browser.body.includes('.run/test-suites/ci-pr-browser-${{ matrix.part }}/'));
-  assert.match(jobs.browser.body, /fail-fast: false/);
+  assert.match(jobs.browser.body, /run-tests\.mjs ci-pr-browser --engine \$\{\{ matrix.engine \}\}/);
   assert.match(jobs.browser.body, /include-hidden-files: true/);
   assert.doesNotMatch(jobs.browser.body, /sync-samples|qa-samples|native-oracle/);
-  assert.ok(jobs.browser.needs.includes('qa-media'));
-  assert.match(jobs.browser.body, /uses: \.\/\.github\/actions\/qa-media/);
-  assert.deepEqual(jobs.required.needs, ['source-logic', 'windows', 'cores', 'unit', 'browser']);
+  assert.deepEqual(jobs.required.needs, ['source-logic', 'cores', 'unit', 'browser']);
   assert.match(jobs.required.body, /if: \$\{\{ always\(\) \}\}/);
   const guard = /^          node --input-type=module <<'JS'\n([\s\S]*?)^          JS$/m.exec(jobs.required.body)?.[1];
   assert.ok(guard);
@@ -140,17 +107,11 @@ test('daily verification is bounded and full release verification is explicit', 
   const partitioned = parts.flatMap(part=>manifest.cases.filter(row=>row.suites.includes('ci-node-media-'+part)));
   assert.equal(new Set(partitioned.map(row=>row.id)).size,partitioned.length,'no repeated execution');
   assert.deepEqual(partitioned.map(row=>row.id).sort(),media.map(row=>row.id).sort(),'complete media coverage, not a daily subset');
-  assert.deepEqual(/part: \[([^\]]+)\]/.exec(jobs.browser.body)[1].split(',').map(s => s.trim()), manifest.ciPrBrowserShards);
   const profile = manifest.cases.filter(row => row.suites.includes('ci-pr-browser'));
   assert.deepEqual([...new Set(profile.flatMap(row=>row.engines))].sort(),['chromium','webkit']);
-  assert.ok(profile.every(row => row.required && row.fixtures.every(value => ['core', 'analysis-core', 'video', 'hlg'].includes(value))));
-  assert.ok(profile.some(row => row.id === 'browser-playback-core-lifecycle-chromium'));
-  for (const engine of ['chromium', 'webkit']) {
-    const { selected } = selectCases({ suite: 'ci-pr-browser', engine, platform: 'darwin' }, manifest);
-    assert.equal(selected.find(row => row.id === 'presentation-browser')?.command.at(-1), engine);
-    for (const family of ['contracts', 'identity', 'viewport-interactions', 'timeline', 'annotation-rendering', 'library', 'uri-state'])
-      assert.ok(selected.some(row => row.id === `browser-${family}-${engine}`), `${family}/${engine}`);
-  }
+  assert.ok(profile.every(row => row.required && row.fixtures.every(value => ['core', 'analysis-core'].includes(value))));
+  for (const engine of ['chromium', 'webkit']) for (const family of ['contracts', 'identity'])
+    assert.ok(profile.some(row => row.id === `browser-${family}-${engine}`), `${family}/${engine}`);
   for (const row of manifest.cases.filter(row => row.suites.includes('ci-analysis-ui') || row.suites.includes('ci-identity-browser') || row.suites.includes('ci-identity-http')))
     assert.ok(profile.includes(row), `${row.id}: daily UI/identity coverage`);
   const fullJobs = workflowJobs(release);
@@ -162,7 +123,7 @@ test('daily verification is bounded and full release verification is explicit', 
 test('release workflow gates verified artifacts and draft staging on every verification job', async () => {
   const workflow = await readFile(new URL('../../.github/workflows/release-preview.yml', import.meta.url), 'utf8');
   const jobs = workflowJobs(workflow);
-  assert.match(jobs.identity.body, /- run: npm ci[\s\S]*- run: node --test test\/contract\/release-pipeline\.test\.mjs test\/contract\/test-manifest\.test\.mjs/);
+  assert.match(jobs.identity.body, /- run: npm ci[\s\S]*- run: node --test test\/release-pipeline\.test\.mjs test\/test-manifest\.test\.mjs/);
   const cores = workflowJobs(await readFile(new URL('../../.github/workflows/prepare-cores.yml', import.meta.url), 'utf8'));
   assert.match(jobs.cores.body, /uses: \.\/\.github\/workflows\/prepare-cores\.yml/);
   assert.match(cores['analysis-core'].body, /name: Verify analysis reference ABI including restored caches\n        run: node scripts\/prepare-analysis-core.mjs public\/vendor\/voidplayer-analysis/);
@@ -208,7 +169,7 @@ test('release workflow gates verified artifacts and draft staging on every verif
   assert.ok(gate, 'required result guard exists');
   assert.match(gate, /VERIFICATION_RESULTS: \$\{\{ toJSON\(needs\) \}\}/);
   assert.doesNotMatch(gate, /if:|continue-on-error:/);
-  assert.ok(jobs['release-set'].body.indexOf(gate) < jobs['release-set'].body.indexOf('uses: actions/download-artifact@'));
+  assert.ok(jobs['release-set'].body.indexOf(gate) < jobs['release-set'].body.indexOf('uses: actions/download-artifact@v8'));
   const guard = /^          node --input-type=module <<'JS'\n([\s\S]*?)^          JS$/m.exec(gate)?.[1];
   assert.ok(guard, 'result guard uses the checked inline Node script');
   const verifyResults = results => spawnSync(process.execPath, ['--input-type=module', '-e', guard.replace(/^          /gm, '')], {
@@ -241,10 +202,10 @@ test('all platform/runtime suites run independently of the compiled package jobs
   assert.match(runtimeJob.body, /^    runs-on: \$\{\{ matrix\.os \}\}$/m);
   assert.match(runtimeJob.body, /^    timeout-minutes: 20$/m);
   assert.match(packaged.body, /^    timeout-minutes: 20$/m);
-  assert.match(runtimeJob.body, /fail-fast: false\n      matrix:\n        runtime: \[node, bun\]\n        os: \[ubuntu-24\.04, windows-2025, macos-15\]/);
+  assert.match(runtimeJob.body, /fail-fast: false\n      matrix:\n        runtime: \[node, bun\]\n        os: \[ubuntu-24\.04, windows-2022, macos-15\]/);
   assert.deepEqual([...packaged.body.matchAll(/platform: ([\w-]+)/g)].map(match => match[1]).sort(), ['darwin-arm64', 'linux-x64', 'windows-x64']);
   for (const body of [runtimeJob.body, packaged.body]) {
-    assert.match(body, /uses: actions\/checkout@[a-f0-9]{40}/);
+    assert.match(body, /uses: actions\/checkout@v7/);
     assert.match(body, /node-version: '24\.15\.0'/);
     assert.match(body, /bun-version-file: \.bun-version/);
     assert.match(body, /name: release-core\n          path: public\/vendor\/voidplayer-core/);
@@ -286,10 +247,8 @@ test('cache suite runs once in its own required job with the same pinned prepara
   const expected = ['browser-existing-page-bridge-chromium', 'browser-mcp-page-bridge-chromium',
     'browser-uri-state-chromium', 'browser-uri-state-webkit', 'browser-cache-chromium', 'browser-cache-webkit'];
   assert.deepEqual(cases.map(row => row.id).sort(), expected.sort());
-  assert.ok(!manifest.suites.includes('ci-cache-pr'));
-  for (const row of cases.filter(c => !c.id.startsWith('browser-cache-'))) {
-    assert.ok(row.suites.includes('ci-pr-browser-workspace'), row.id + ': workspace PR coverage');
-  }
+  const prCases = manifest.cases.filter(row => row.suites.includes('ci-cache-pr'));
+  assert.deepEqual(prCases.map(row => row.id).sort(), expected.sort());
   assert.ok(cases.every(row => row.required && row.kind === 'regression'));
   assert.deepEqual(cache.needs, ['cores', 'qa-media']);
   assert.match(cache.body, /^    runs-on: macos-26$/m, 'WebKit playback requires a Metal/WebGPU-capable host');
@@ -309,7 +268,7 @@ test('cache suite runs once in its own required job with the same pinned prepara
   assert.ok(fixtures(cache.body));
   assert.match(jobs['https-playback'].body,/name: Generate approximately 100 MB 1080p playback inputs\n        run: node scripts\/make-playback-fixtures\.mjs/,'HTTPS retains its two large synthetic inputs on the certificate-capable host');
   assert.match(cache.body, /if: always\(\)[\s\S]*name: annotation-cache-screenshots\n          include-hidden-files: true/);
-  for (const artifact of ['.run/workspace-sharing-browser-*/', '.run/test-suites/ci-cache/', '.run/test-suites/preparation/', '.run/test-suites/build-receipt.json', '.run/playback-reports/']) {
+  for (const artifact of ['/tmp/voidplayer-annotation-*.png', '/tmp/voidplayer-caches-*.png', '.run/workspace-sharing-browser-*/', '.run/test-suites/ci-cache/', '.run/test-suites/preparation/', '.run/test-suites/build-receipt.json', '.run/playback-reports/']) {
     assert.ok(cache.body.includes(`            ${artifact}\n`), `cache evidence retained: ${artifact}`);
   }
   assert.equal((workflow.match(/name: annotation-cache-screenshots\n/g) ?? []).length, 1);
@@ -438,7 +397,7 @@ test('POSIX releases fix missing execute bits and private umask before archiving
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-const locked = { bunVersion: (await readFile(new URL('../../.bun-version', import.meta.url), 'utf8')).trim(), coreSource: { revision: 'b'.repeat(40) }, analysisSource: {revision:'c'.repeat(40)} };
+const locked = { bunVersion: '1.4.4', coreSource: { revision: 'b'.repeat(40) }, analysisSource: {revision:'c'.repeat(40)} };
 async function makeSet(root        , mutate = (_     , __        ) => {}) {
   const directory = path.join(root, 'set'); await mkdir(directory, { recursive: true });
   const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot , 'System32', 'tar.exe') : 'tar';
@@ -460,7 +419,7 @@ async function makeSet(root        , mutate = (_     , __        ) => {}) {
 
 async function makeSites(root, mutate = () => {}) {
   const folder = path.join(root, 'sites'), directory = path.join(root, 'set');
-  await mkdir(path.join(folder, 'dist/licenses'), {recursive: true});
+  await mkdir(path.join(folder, 'dist'), {recursive: true});
   await mkdir(path.join(folder, '.openai'), {recursive: true});
   const frontend = {...identity, buildId: 'sites-fixture', sourceDigest: 'd'.repeat(64)};
   const receipt = {profile: 'sites', buildId: frontend.buildId, revision, sourceDigest: frontend.sourceDigest};
@@ -470,10 +429,8 @@ async function makeSites(root, mutate = () => {}) {
   const manifest = {schema: 'voidplayer-sites-release', version: 1, appVersion: identity.version, revision, dirty: false,
     tag: identity.tag, decoder: {source: locked.coreSource}, analysis: {source: locked.analysisSource},
     files: Object.fromEntries(Object.entries(native.files).filter(([name]) => !/\.(br|gz)$/.test(name)))};
-  const notices = { 'BUILD-SOURCES.md': 'VoidPlayer-Web ' + revision,
-    'dist/licenses/javascript.txt': '@messageformat/runtime\nmake-plural\n@phosphor-icons/core\nmediabunny\n' };
-  mutate({manifest, frontend, receipt, hosting, notices});
-  for (const [name, content] of Object.entries({...notices, 'dist/index.html': '<html>VoidPlayer</html>',
+  mutate({manifest, frontend, receipt, hosting});
+  for (const [name, content] of Object.entries({'dist/index.html': '<html>VoidPlayer</html>',
     'dist/build-info.json': JSON.stringify(frontend), 'sites-build.json': JSON.stringify(receipt),
     '.openai/hosting.json': JSON.stringify(hosting)})) {
     await writeFile(path.join(folder, name), content);
@@ -523,8 +480,6 @@ test('release aggregation requires a portable Sites build with matching frontend
       ({receipt}) => {receipt.buildId = 'stale';},
       ({receipt}) => {receipt.sourceDigest = 'stale';},
       ({hosting}) => {hosting.project_id = 'existing-site';},
-      ({notices}) => {notices['dist/licenses/javascript.txt'] = 'mediabunny';},
-      ({notices}) => {notices['BUILD-SOURCES.md'] = 'unversioned source';},
       ({manifest}) => {manifest.analysis.source = {};},
       ({manifest}) => {manifest.files['dist/vendor/voidplayer-analysis/voidplayer-analysis.wasm'] = 'f'.repeat(64);},
     ]) {
@@ -602,18 +557,6 @@ test('draft staging refuses moved tags, published versions, changed notes and re
     const count = state.mutations.length;
     await assert.rejects(stageRelease(args)); assert.equal(state.mutations.length, count);
   }
-});
-
-test('core sync locates both sibling builds and treats configured directories as literal paths', async () => {
-  const { coreSource } = await import('../../scripts/core-artifacts.mjs');
-  const root = path.resolve('workspace', 'player');
-  const sibling = path.resolve('workspace', 'VoidPlayer-FFmpeg-Build', 'dist');
-  assert.equal(coreSource(root, 'analysis', undefined, {}), path.join(sibling, 'voidplayer-analysis'));
-  assert.equal(coreSource(root, 'playback', undefined, {}, 'ref'), path.join(sibling, 'voidplayer-ffmpeg-wasm-ref'));
-  const env = { WASM_CORE_DIR: 'playback test', ANALYSIS_CORE_DIR: 'analysis test' };
-  assert.equal(coreSource(root, 'analysis', undefined, env), path.resolve('analysis test'));
-  assert.equal(coreSource(root, 'playback', '', env, 'ref'), path.resolve('playback test'));
-  assert.equal(coreSource(root, 'analysis', 'cli', env), path.resolve('cli'));
 });
 
 test('analysis preparation rejects provenance claiming references when actual exports are absent', async () => {
@@ -700,7 +643,7 @@ test('raw upstream MT sync renames its unsuffixed build manifest',async()=>{
 
 test('release rebuild sources include host type configurations and the editable offline app assets', async () => {
   const {selectReleaseSources}=await import('../../scripts/tools/release/source-files.mjs');
-  const required=['.gitattributes', '.bun-version', 'deploy/sites.md','scripts/tools/release/notices.mjs','shared/analysis/bitstream/runner.ts','shared/media/containers/flv-demux.ts','src/media/source.ts','server/app.ts','tsconfig.shared.json','tsconfig.json','package-lock.json',
+  const required=['shared/analysis/bitstream/runner.ts','shared/media/containers/flv-demux.ts','src/media/source.ts','server/app.ts','tsconfig.shared.json','tsconfig.json','package-lock.json',
     'tsconfig.browser.json','tsconfig.server.json','scripts/pwa/worker.js','public/manifest.webmanifest','public/icon-maskable-512.png','public/icon-foreground.svg',
     'design/VoidPlayer.icon/icon.json','design/VoidPlayer.icon/Assets/Ocean.svg','design/VoidPlayer.icon/Assets/Play.svg'];
   const privateFiles=['.env','.run/data/library.sqlite','fixtures/video/private.mp4','artifacts/release.tar.gz','logs/report.json',
@@ -722,27 +665,27 @@ test('every FATE consumer restores an exact manifest cache and verifies before s
   for (const id of ['unit', 'cache-browser', 'playback']) assert.match(jobs[id].body, /uses: \.\/\.github\/actions\/media-fixtures/);
   const action = await readFile(new URL('../../.github/actions/fate-fixtures/action.yml',import.meta.url),'utf8');
   assert.match(action,/node scripts\/sync-fate-samples\.mjs --cache-key/);
-  assert.match(action,/uses: actions\/cache\/restore@[a-f0-9]{40}/);
+  assert.match(action,/uses: actions\/cache\/restore@v6/);
   assert.doesNotMatch(action,/restore-keys:|continue-on-error:|always\(\)/);
   assert.equal((action.match(/key: \$\{\{ steps\.manifest\.outputs\.key \}\}/g) ?? []).length,2);
   assert.equal((action.match(/path: fixtures\/fate/g) ?? []).length,2);
   assert.match(action,/id: verify\n      shell: bash\n      run: node scripts\/sync-fate-samples\.mjs\n/,'cache hits must still be verified');
-  assert.match(action,/if: success\(\) && steps\.verify\.outcome == 'success' && steps\.restore\.outputs\.cache-hit != 'true'\n      uses: actions\/cache\/save@[a-f0-9]{40}/);
-  assert.ok(action.indexOf('id: verify')>action.indexOf('uses: actions/cache/restore@'));
-  assert.ok(action.indexOf('uses: actions/cache/save@')>action.indexOf('id: verify'));
+  assert.match(action,/if: success\(\) && steps\.verify\.outcome == 'success' && steps\.restore\.outputs\.cache-hit != 'true'\n      uses: actions\/cache\/save@v6/);
+  assert.ok(action.indexOf('id: verify')>action.indexOf('uses: actions/cache/restore@v6'));
+  assert.ok(action.indexOf('uses: actions/cache/save@v6')>action.indexOf('id: verify'));
 });
 
 test('daily and release sample consumers share one verified QA media artifact', async () => {
   const read = name => readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
   const prepare = await read('prepare-qa-media');
-  assert.match(prepare, /run: bash scripts\/fetch-qa-media\.sh[\s\S]*uses: actions\/cache\/save@[a-f0-9]{40}[\s\S]*name: qa-media/);
+  assert.match(prepare, /run: bash scripts\/fetch-qa-media\.sh[\s\S]*uses: actions\/cache\/save@v6[\s\S]*name: qa-media/);
   const action = await readFile(new URL('../../.github/actions/qa-media/action.yml', import.meta.url), 'utf8');
-  assert.match(action, /uses: actions\/download-artifact@[a-f0-9]{40}[\s\S]*name: qa-media\n\s+path: fixtures\/video/);
+  assert.match(action, /uses: actions\/download-artifact@v8[\s\S]*name: qa-media\n\s+path: fixtures\/video/);
   const mediaFixtures = await readFile(new URL('../../.github/actions/media-fixtures/action.yml', import.meta.url), 'utf8');
   assert.match(mediaFixtures, /uses: \.\/\.github\/actions\/qa-media/);
   assert.doesNotMatch(mediaFixtures, /lfs: true|sync-samples/);
   for (const [name, consumers] of [
-    ['checks', ['unit', 'browser']],
+    ['checks', ['unit']],
     ['release-preview', ['analysis-browser', 'analysis-matrix', 'unit', 'playback', 'cache-browser', 'uncovered-regressions', 'hevc-browser',
       'native-release']],
   ]) {

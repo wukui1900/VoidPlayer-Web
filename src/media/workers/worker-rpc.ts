@@ -112,9 +112,17 @@ export class WorkerRpc<C extends CommandsShape<C> = FfmpegCommands> {
       }
     };
     const fail = (message: string) => this.terminate(new Error(`WASM 解码 worker 异常：${message}`));
-    worker.addEventListener('message', (event: MessageEvent<WorkerMessage<C>>) => onMessage(event.data));
-    worker.addEventListener('error', event => fail(event.message ?? 'unknown'));
-    worker.addEventListener('messageerror', () => fail('Invalid worker reply (反序列化失败)'));
+    if (typeof worker.addEventListener === 'function') {
+      worker.addEventListener('message', (event: MessageEvent<WorkerMessage<C>>) => onMessage(event.data));
+      worker.addEventListener('error', event => fail(event.message ?? 'unknown'));
+      worker.addEventListener('messageerror', () => fail('Invalid worker reply (反序列化失败)'));
+    } else {
+      const nodeWorker = worker as unknown as { on(type: string, listener: (...args: any[]) => void): void };
+      nodeWorker.on('message', onMessage);
+      nodeWorker.on('error', error => fail(error instanceof Error ? error.message : String(error)));
+      nodeWorker.on('messageerror', () => fail('Invalid worker reply (反序列化失败)'));
+      nodeWorker.on('exit', code => fail(`exit ${code}`));
+    }
   }
   setIndexHandlers(handlers?: { batch?: (data: IndexBatch) => void; complete?: (data: InitResult) => void; error?: (data: IndexError) => void }) {
     this.indexHandlers = handlers;
@@ -163,28 +171,16 @@ export class WorkerRpc<C extends CommandsShape<C> = FfmpegCommands> {
     catch (error) { this.reportIndexError(error instanceof Error ? error.message : String(error)); }
   }
   requestCachedBytes(offset: number, length: number, ctx?: number) { return this.requestAudioCache(offset, length, ctx).then(reply => reply?.data); }
-  requestCachedWindows(ctx?: number, ptsUs?: number) { return this.requestAudioCache(0, 0, ctx, true, ptsUs).then(reply => reply?.windows ?? []); }
-  private requestAudioCache(offset: number, length: number, ctx?: number, windows = false, ptsUs?: number): Promise<{ data?: Uint8Array; windows?: CachedWindow[] } | undefined> {
+  requestCachedWindows(ctx?: number) { return this.requestAudioCache(0, 0, ctx, true).then(reply => reply?.windows ?? []); }
+  private requestAudioCache(offset: number, length: number, ctx?: number, windows = false): Promise<{ data?: Uint8Array; windows?: CachedWindow[] } | undefined> {
     if (this.failure || this.byteRequests.size >= 8) return Promise.resolve(undefined);
     return new Promise(resolve => {
       const id = this.nextByteId--;
       const finish = (reply?: { data?: Uint8Array; windows?: CachedWindow[] }) => { clearTimeout(timer); this.byteRequests.delete(id); resolve(reply); };
       const timer = setTimeout(() => finish(), 1000);
       this.byteRequests.set(id, finish);
-      try { this.worker.postMessage({ id, type: 'peek-audio', offset, length, ctx, windows, ptsUs }); } catch { finish(); }
+      try { this.worker.postMessage({ id, type: 'peek-audio', offset, length, ctx, windows }); } catch { finish(); }
     });
-  }
-  connectPacketAudio() {
-    if (this.failure || typeof MessageChannel !== 'function') return;
-    const { port1, port2 } = new MessageChannel();
-    try {
-      this.worker.postMessage({ id: 0, type: 'observe-audio', enabled: true, port: port1 }, [port1]);
-      return port2;
-    } catch {
-      port1.close();
-      port2.close();
-      return;
-    }
   }
   setCachedAudioObservation(ctx: number, enabled: boolean) {
     if (!this.failure) try { this.worker.postMessage({ id: 0, type: 'observe-audio', ctx, enabled }); } catch {}
@@ -194,17 +190,13 @@ export class WorkerRpc<C extends CommandsShape<C> = FfmpegCommands> {
     if (this.failure) return;
     try { this.worker.postMessage({ id: 0, type: 'cached-audio', pts, generation }); } catch {}
   }
-  call<K extends keyof C & string>(type: K, payload: NoInfer<C[K]['request']>, transfer: Transferable[] = [], timeoutMs = 15000,
-    idleTimeout = false, timeoutStage?: OpenStage): Promise<C[K]['response']> {
+  call<K extends keyof C & string>(type: K, payload: NoInfer<C[K]['request']>, transfer: Transferable[] = [], timeoutMs = 15000, idleTimeout = false): Promise<C[K]['response']> {
     if (this.failure) return Promise.reject(this.failure);
     const id = this.nextId++;
     if (type === 'init') this.indexRequestId = id;
     this.requests.push({id,type,pts:'pts' in payload ? payload.pts : undefined,index:'index' in payload ? payload.index : undefined});if(this.requests.length>16)this.requests.shift();
     return new Promise<C[K]['response']>((resolve, reject) => {
-      const expire = () => {
-        const message = `WASM ${type} 超时（${timeoutMs} ms）`;
-        this.terminate(timeoutStage ? new MediaOpenError(timeoutStage, message) : new Error(message));
-      };
+      const expire = () => this.terminate(new Error(`WASM ${type} 超时（${timeoutMs} ms）`));
       const entry = { resolve: resolve as (v: unknown) => void, reject, timer: setTimeout(expire, timeoutMs),
         refresh: idleTimeout ? () => { clearTimeout(entry.timer); entry.timer = setTimeout(expire, timeoutMs); } : undefined };
       this.pending.set(id, entry);

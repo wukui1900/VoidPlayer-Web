@@ -1,10 +1,9 @@
 import { ReportLogs } from './logging/reports.ts';
 import type { RuntimeLog } from './logging/runtime.ts';
 import { logPolicy } from '../shared/service/logging.ts';
-import { readRequestBody } from './request-body.ts';
-import { sameOriginAction } from './http.ts';
+import { requestAuthority } from './http.ts';
 import {closeResources} from './shutdown.ts';
-import type {AdminStatus,RootConfiguration,LogPage,UploadedLogReport,AnalysisSettings,RootReasonCode} from '../shared/service/admin.ts';
+import type {AdminStatus,RootConfiguration,LogPage,LogDocument,AnalysisSettings,RootReasonCode} from '../shared/service/admin.ts';
 export type {RootReasonCode} from '../shared/service/admin.ts';
 import { AnalysisScheduler } from './analysis/bitstream/scheduler.ts';
 import { MAX_ANALYSIS_CONCURRENCY, DEFAULT_MANUAL_DECODER, MAX_ANALYSIS_THREADS, validAnalysisConcurrency, validAnalysisDecoder } from './analysis/bitstream/limits.ts';
@@ -18,6 +17,7 @@ import type { ServiceConfig } from './config.ts';
 import { normalizeRoots } from './library-store.ts';
 import type { MediaRoot } from './library-store.ts';
 import { MediaLibraryIndex } from './library.ts';
+import { encryptedRequest } from './tls.ts';
 
 export { AdminError } from './admin-error.ts';
 import { AdminError } from './admin-error.ts';
@@ -26,12 +26,18 @@ import { CacheManager } from './caches.ts';
 import { AnnotationStore } from './annotations.ts';
 import { UserStore } from './users.ts';
 export function adminWriteAllowed(req: IncomingMessage, action = 'admin') {
-  return sameOriginAction(req, action);
+  if (req.headers['x-voidplayer-action'] !== action) return false;
+  try {
+    const origin = new URL(req.headers.origin ?? '');
+    return origin.host === requestAuthority(req) && origin.protocol === (encryptedRequest(req) ? 'https:' : 'http:');
+  } catch { return false; }
 }
-export async function readAdminJson(req: IncomingMessage, max = 65536, timeoutMs?: number): Promise<unknown> {
+export async function readAdminJson(req: IncomingMessage, max = 65536): Promise<unknown> {
   if (!String(req.headers['content-type']).startsWith('application/json')) throw new AdminError(415, '请提交 JSON。');
-  const body = await readRequestBody(req, max, undefined, timeoutMs);
-  try { return JSON.parse(body.toString('utf8')); } catch { throw new AdminError(400, 'JSON 格式无效。'); }
+  if (Number(req.headers['content-length']) > max) throw new AdminError(413, '提交内容过大。');
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > max) throw new AdminError(413, '提交内容过大。'); chunks.push(chunk); }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new AdminError(400, 'JSON 格式无效。'); }
 }
 async function configText(file: string) { try { return await fs.readFile(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error; } }
 async function atomicWrite(file: string, text: string) {
@@ -171,7 +177,7 @@ export class AdminController {
     return page;
   }
   requests(page: number, pageSize = 40) { return this.runtimeLog?.requests(page, pageSize); }
-  readLog(name: string, version: string | null): Promise<UploadedLogReport> { return this.reports.read(name, version); }
+  readLog(name: string, version: string | null): Promise<LogDocument> { return this.reports.read(name, version); }
   deleteLog(name: string, version: string | null) { return this.reports.delete(name, version); }
   private closing?: Promise<void>;
   close() { return this.closing ??= closeResources('Admin shutdown incomplete', [

@@ -1,9 +1,10 @@
 import { CachedContainerAudio } from './cached-container-audio.ts';
-import { audioCacheClient } from './cache-port.ts';
+import type { CachedWindow } from '../../../shared/media/audio-types.ts';
 let parser: CachedContainerAudio | undefined;
-let busy = false;
+let nextId = 0, busy = false;
 let latest: { ptsUs: number; generation: number } | undefined;
-let cache: ReturnType<typeof audioCacheClient>;
+const pendingWindows = new Map<number, (ranges: CachedWindow[]) => void>();
+const pending = new Map<number, (bytes?: Uint8Array) => void>();
 const send = (message: unknown, transfer: Transferable[] = []) => (globalThis as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }).postMessage(message, transfer);
 async function run() {
   if (busy || !parser) return;
@@ -20,11 +21,10 @@ async function run() {
 }
 onmessage = event => {
   const message = event.data;
-  if (message.type === 'init') {
-    const port: MessagePort | undefined = message.port;
-    cache = audioCacheClient(port ? probe => port.postMessage(probe) : send);
-    if (port) port.onmessage = event => cache.receive(event.data);
-    parser = new CachedContainerAudio(message.size, cache.peek, cache.windows, message.container, port ? 8 : 4);
-  } else if (message.type === 'windows' || message.type === 'bytes') cache.receive(message);
+  if (message.type === 'init') parser = new CachedContainerAudio(message.size, (offset, length) => new Promise(resolve => {
+    const id = ++nextId; pending.set(id, resolve); send({ type: 'peek', id, offset, length });
+  }), () => new Promise(resolve => { const id = ++nextId; pendingWindows.set(id, resolve); send({ type: 'windows', id }); }), message.container);
+  else if (message.type === 'windows') { pendingWindows.get(message.id)?.(message.ranges); pendingWindows.delete(message.id); }
+  else if (message.type === 'bytes') { const resolve = pending.get(message.id); pending.delete(message.id); resolve?.(message.bytes); }
   else if (message.type === 'query') { latest = message; void run(); }
 };

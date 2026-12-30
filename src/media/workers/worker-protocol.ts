@@ -54,6 +54,8 @@ export interface FfmpegCommands {
   }>;
   'tune-vvc': Command<{ ctx: number; axis?: import('../contract.ts').VvcTuningAxis }, import('../contract.ts').VvcTuningState | null>;
   'analysis-ffmpeg-index': Command<{ctx: number; size: number}, import('../../../shared/media/indexing/ffmpeg-index-cache.ts').FfmpegIndexDocument>;
+  'peek-audio': Command<{ offset: number; length: number; ctx?: number; windows?: boolean }, null>;
+  'observe-audio': Command<{ ctx: number; enabled: boolean }, null>;
   analysis: Command<{ ctx: number } & AnalysisOrigin & Omit<AnalysisQuery, 'signal'> & { durationUs: number; coverageUs: { start: number; end: number } | null }, AnalysisResult>;
   'analysis-locate': Command<{ ctx: number } & AnalysisOrigin & { sampleId: string }, AnalysisSample | null>;
   'analysis-rank': Command<{ ctx: number } & AnalysisOrigin & { axis: 'pts' | 'dts'; tUs: number }, Omit<AnalysisRank, 'complete'>>;
@@ -73,8 +75,8 @@ export interface PacketCommands {
   'analysis-js-index':Command<Empty,import('../../../shared/media/containers/matroska-packet-index.ts').JsPacketIndex>;
   'prepare-ts': Command<{input: PacketInput; sourceVersion: string},
     {admitted: true; session: string; index: import('../../../shared/media/indexing/ts-packet-index.ts').TsPacketIndex} | {admitted: false; reason: string}>;
-  'peek-audio': Command<{ offset: number; length: number; ctx?: number; windows?: boolean; ptsUs?: number }, null>;
-  'observe-audio': Command<{ ctx?: number; enabled: boolean; port?: MessagePort }, null>;
+  'peek-audio': Command<{ offset: number; length: number; ctx?: number; windows?: boolean }, null>;
+  'observe-audio': Command<{ ctx?: number; enabled: boolean }, null>;
   'cached-audio': Command<{ pts: number; generation: number }, null>;
   prepare: Command<{ input: PacketInput }, PreparedFlv>;
   native: Command<{ threads?: DecodeThreads }, PacketInitResult | null>;

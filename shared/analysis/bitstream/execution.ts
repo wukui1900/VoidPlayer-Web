@@ -1,4 +1,3 @@
-import type { ExecutionAbi, ExecutionEvent } from './core-types.ts';
 import { AnalysisFailure, RetryFullAnalysis } from './failure.ts';
 import { isProduct, metadata, metadataBudgetBytes, PRODUCT_LIMIT } from './products.ts';
 import type { AnalysisOutput } from './products.ts';
@@ -9,14 +8,14 @@ export interface ExecutionPolicy { full: boolean; retries: number }
 export const executionPolicy = (): ExecutionPolicy => ({ full: false, retries: 0 });
 
 /** Legacy cores remain full; a partially installed extension is never guessed. */
-export function hasExecutionExtension(core: Partial<ExecutionAbi>): core is ExecutionAbi {
+export function hasExecutionExtension(core: any): boolean {
   if (typeof core._vpa_execution_abi !== 'function') {
     if (EXECUTION_EXPORTS.some(name => typeof core[name] === 'function'))
       throw new AnalysisFailure('internal-error', 'Incomplete analysis execution extension');
     return false;
   }
   if (core._vpa_execution_abi() !== 1 || EXECUTION_EXPORTS.some(name => typeof core[name] !== 'function') ||
-      typeof core._vpa_execution_retry_code !== 'function' || core._vpa_execution_retry_code() !== RETRY_FULL)
+      core._vpa_execution_retry_code() !== RETRY_FULL)
     throw new AnalysisFailure('internal-error', 'Analysis execution extension mismatch');
   return true;
 }
@@ -32,7 +31,7 @@ export async function executeAnalysisAttempt<T>(options: {
   attempt(mode: 0 | 1, publish: (result: AnalysisOutput) => Promise<void>, path: (fast: boolean) => void,
     reserve: (au: number, cost: () => number) => void): Promise<T>;
   publish?: (result: AnalysisOutput) => Promise<void>;
-  event?: (event: ExecutionEvent, bytes?: number) => void;
+  event?: (event: 'fast-open' | 'full-open' | 'fallback' | 'staged-bytes', bytes?: number) => void;
 }): Promise<T> {
   const { signal, policy } = options;
   let fast = options.fast && !policy.full;

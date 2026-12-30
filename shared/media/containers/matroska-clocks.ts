@@ -2,9 +2,9 @@ import type {TsPacketReader} from './ts-packet-source.ts';
 import {MediaOpenError} from '../io/media-errors.ts';
 import {TsCombinationNotMigrated} from './ts-packet-source.ts';
 
-/** Supplement the parser with independent track, timing and payload
- * boundaries. For the admitted unlaced layout the parser locator is the
- * absolute offset of the encoded frame, after the block flags. */
+/** Clock/structure supplement for pinned Mediabunny, not a payload demuxer.
+ * Block payload stays with EncodedPacketSink. Its locator is cluster data start
+ * plus the selected track's block ordinal, never the block's byte offset. */
 export interface PacketCodecParameters {
   width:number;height:number;sarNum:number;sarDen:number;
   colorPrimaries:number;colorTransfer:number;colorSpace:number;colorRange:number;
@@ -27,7 +27,7 @@ export function matroskaFfv1Configuration(configuration:MatroskaTrackConfigurati
   const end=size>40?size:bytes.length;
   return bytes.slice(40,end);
 }
-export async function matroskaStructure(reader:TsPacketReader,trackId:number | undefined,signal:AbortSignal,metadataOnly=false) {
+export async function matroskaStructure(reader:TsPacketReader,trackId:number,signal:AbortSignal,metadataOnly=false) {
   const bad=(message:string):never=>{throw new MediaOpenError('container',`JS Matroska: ${message}`);};
   const outside=(message:string):never=>{throw new TsCombinationNotMigrated(`Matroska: ${message}`);};
   let windowStart=-1,window:Uint8Array=new Uint8Array(),elements=0;
@@ -86,11 +86,7 @@ export async function matroskaStructure(reader:TsPacketReader,trackId:number | u
       if((h.id===0x56aa||h.id===0x56bb)&&await uint(h.data,h.end)!==0)unsupported=true;
       at=h.end;
     }
-    if (type === 1) {
-      videoTracks++;
-      if (id < 1) bad('invalid video TrackNumber');
-      trackId ??= id;
-      if(id===trackId){selectedTrack=true;if(unsupported)outside('encoded/scaled/delayed video tracks require separate admission');
+    if(type===1){videoTracks++;if(id===trackId){selectedTrack=true;if(unsupported)outside('encoded/scaled/delayed video tracks require separate admission');
       if(width<1||height<1||width>32768||height>32768||displayUnit>3)outside('video dimensions/display unit');
       displayWidth ||= width;displayHeight ||= height;
       const num=displayWidth*height,den=displayHeight*width,gcd=(a:number,b:number):number=>b?gcd(b,a%b):a;
@@ -102,7 +98,7 @@ export async function matroskaStructure(reader:TsPacketReader,trackId:number | u
     }}
   };
   const cluster=async(start:number,end:number,unknown:boolean)=>{
-    let timestamp:number|undefined,at=start;
+    let timestamp:number|undefined,ordinal=0,at=start;
     const block=async(data:number,blockEnd:number,offset:number,simple:boolean)=>{
       const bytes=await read(data,Math.min(12,blockEnd-data)),id=vint(bytes,0);
       if(id.value!==trackId)return false;
@@ -116,9 +112,9 @@ export async function matroskaStructure(reader:TsPacketReader,trackId:number | u
       if(flags&(simple?0x70:0xf0))bad('reserved video block flags');
       const relative=new DataView(bytes.buffer,bytes.byteOffset).getInt16(id.width),pts=timestamp!+relative;
       if(!Number.isSafeInteger(pts))bad('block clock exceeds safe range');
-      const payloadOffset = data + id.width + 3;
+      const locator=start+ordinal++;
       if(clocks.size>=250000)throw new MediaOpenError('resource','JS Matroska packet budget');
-      clocks.set(payloadOffset, { pts, blockOffset: offset, payloadOffset, size: blockEnd - payloadOffset, timebase: [scale, 1e9] });
+      clocks.set(locator,{pts,blockOffset:offset,payloadOffset:data+id.width+3,size:blockEnd-data-id.width-3,timebase:[scale,1e9]});
       return true;
     };
     while(at<end){const h=await header(at,end);
@@ -156,10 +152,8 @@ export async function matroskaStructure(reader:TsPacketReader,trackId:number | u
     }else if(h.unknown)bad('unknown top-level element length');
     at=h.end;
   }
-  if (segments !== 1 || videoTracks !== 1 || !selectedTrack || trackId === undefined || !configuration) {
-    return outside('requires one declared video track in one segment');
-  }
-  return { clocks, configuration, trackId, trailingOffset };
+  if(segments!==1||videoTracks!==1||!selectedTrack)outside('requires one declared video track in one segment');
+  return {clocks,configuration:configuration!,trailingOffset};
 }
 export async function matroskaClocks(reader:TsPacketReader,trackId:number,signal:AbortSignal) {
   return (await matroskaStructure(reader,trackId,signal)).clocks;

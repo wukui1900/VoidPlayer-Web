@@ -1,7 +1,7 @@
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { createSecureServer } from 'node:http2';
-import type { Http2Session, ServerHttp2Session } from 'node:http2';
+import type { ServerHttp2Session } from 'node:http2';
 import type { ServerOptions as HttpsOptions } from 'node:https';
 import type { IncomingMessage, ServerResponse } from './http.ts';
 
@@ -67,31 +67,14 @@ export function createRequestServer(tls: HttpsOptions | undefined,
 /** The gateway uses public TCP APIs on both Node and the standalone Bun runtime.
  * Pipes preserve backpressure; TLS terminates only in the existing HTTPS server. */
 export class ProtocolGateway {
-  private peers = new Map<string, { address: string }>();
-  private connections = new WeakMap<Socket | Http2Session, string>();
-  clientAddress = (req: IncomingMessage) => {
-    // The backend may accept before the outbound socket's connect callback.
-    // Bind at the first request, after the mapping has been installed and bytes forwarded.
-    // HTTP/2 compatibility requests wrap the socket separately per stream.
-    // Use the session itself, which stays stable through connection drain.
-    const connection = 'stream' in req ? req.stream.session : req.socket;
-    if (!connection) return '';
-    const cached = this.connections.get(connection);
-    if (cached !== undefined) return cached;
-    const socket = req.socket;
-    const address = this.peers.get(`${socket.localPort}/${socket.remotePort}`)?.address ?? '';
-    this.connections.set(connection, address);
-    return address;
-  };
+  private peers = new Map<string, string>();
+  clientAddress = (req: IncomingMessage) => this.peers.get(`${req.socket.localPort}/${req.socket.remotePort}`) ?? req.socket.remoteAddress ?? '';
   create(httpPort: number, httpsPort: number): ManagedServer {
     const sockets = new Set<Socket>();
     const server = createServer(client => {
       sockets.add(client); let upstream: Socket | undefined;
       const timeout = setTimeout(() => client.destroy(), 10000); timeout.unref();
       client.once('error', () => client.destroy());
-      // After an upstream EOF the pipe flushes every response byte before
-      // finish. A keep-alive peer may never send its own FIN.
-      client.once('finish', () => client.destroy());
       client.once('close', () => { clearTimeout(timeout); sockets.delete(client); upstream?.destroy(); });
       client.once('data', (first: Buffer) => {
         client.pause();
@@ -99,15 +82,11 @@ export class ProtocolGateway {
         if (first[0] !== 22 && !(first[0]! >= 65 && first[0]! <= 90)) { client.destroy(); return; }
         upstream = connect({ host: '127.0.0.1', port: first[0] === 22 ? httpsPort : httpPort });
         let peerKey: string | undefined;
-        const peer = { address: client.remoteAddress ?? '' };
         upstream.once('error', () => client.destroy());
-        upstream.once('close', () => {
-          if (peerKey !== undefined && this.peers.get(peerKey) === peer) this.peers.delete(peerKey);
-          if (!upstream?.readableEnded) client.destroy();
-        });
+        upstream.once('close', () => { if (peerKey !== undefined) this.peers.delete(peerKey); if(!upstream?.readableEnded)client.destroy(); });
         upstream.once('connect', () => {
           clearTimeout(timeout); peerKey = `${upstream!.remotePort}/${upstream!.localPort}`;
-          this.peers.set(peerKey, peer);
+          this.peers.set(peerKey, client.remoteAddress ?? '');
           upstream!.write(first); client.pipe(upstream!); upstream!.pipe(client);
         });
       });

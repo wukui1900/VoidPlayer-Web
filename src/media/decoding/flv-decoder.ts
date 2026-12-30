@@ -64,18 +64,12 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
   if (initialReorder === null) { diagnostic({ reason: 'hevc-reorder-unknown', codec: index.codec }); return null; }
   const parsed = initialConfig ?? packetDecoderConfig(index);
   if (!parsed || typeof VideoDecoder === 'undefined') { diagnostic({ reason: !parsed ? 'no-native-config' : 'webcodecs-unavailable', codec: index.codec }); return null; }
-  const codecFailure = (failure: unknown) => {
-    if (failure instanceof DOMException && ['OperationError', 'NotSupportedError', 'EncodingError', 'DataError'].includes(failure.name)) {
-      return packetDecodeError(failure, 'WebCodecs ' + index.codec);
-    }
-    return failure;
-  };
   let config = await preferredVideoConfig({ ...parsed, optimizeForLatency: true }, async candidate => {
     const result = await VideoDecoder.isConfigSupported(candidate);
     diagnostic({ reason: 'capability-probe', codec: candidate.codec, codedWidth: candidate.codedWidth, codedHeight: candidate.codedHeight,
       hardwareAcceleration: candidate.hardwareAcceleration, optimizeForLatency: candidate.optimizeForLatency, supported: result.supported });
     return result;
-  }).catch(error => { throw codecFailure(error); });
+  });
   if (!config) return null;
   let geometry = index.codec === 'hevc' ? hevcGeometry(index.description) : index.codec==='h264'?avcGeometry(index.description):null;
   // Platform decoders can discard negative presentation times (edit-list
@@ -91,17 +85,12 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
   const hasOutput = () => frames.length > (drained ? 0 : reorderFrames);
   let largestFrameBytes = 0, peakFrames = 0, peakBytes = 0;
   const budgetBytes = () => Math.max(128 * 1024 * 1024, (reorderFrames + inputWindow()) * largestFrameBytes);
-  let queuedBytes = 0;
-  const takeFrame = () => {
-    const output = frames.shift()!;
-    queuedBytes -= output.description.byteLength;
-    return output;
-  };
-  const clearFrames = () => { while (frames.length) takeFrame().frame.close(); };
+  const queuedBytes = () => frames.reduce((n, f) => n + f.description.byteLength, 0);
+  const clearFrames = () => frames.splice(0).forEach(f => f.frame.close());
   let needsKey = true;
   let error: Error | null = null, outstanding = 0, minimum = -Infinity;
   let notify: (() => void) | undefined;
-  const callbacks: VideoDecoderInit = {
+  const decoder = new VideoDecoder({
     output(frame) {
       outstanding = Math.max(0, outstanding - 1);
       if (error) { frame.close(); notify?.(); return; }
@@ -117,44 +106,22 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
         try {
           const description = videoFrameDescription(frame);
           largestFrameBytes = Math.max(largestFrameBytes, description.byteLength);
-          let position = frames.length;
-          while (position && frames[position - 1].pts > pts) position--;
-          frames.splice(position, 0, { frame, pts, description });
-          queuedBytes += description.byteLength;
+          frames.push({ frame, pts, description });
         } catch (e) { frame.close(); error = packetDecodeError(e, '浏览器输出描述'); notify?.(); return; }
       }
-      peakFrames = Math.max(peakFrames, frames.length); peakBytes = Math.max(peakBytes, queuedBytes);
+      peakFrames = Math.max(peakFrames, frames.length); peakBytes = Math.max(peakBytes, queuedBytes());
       // Reserve room for a complete accepted input batch. Output cannot block
       // inside the browser callback; backpressure belongs before decode().
-      if (frames.length > maxFrames() || queuedBytes > budgetBytes()) {
+      if (frames.length > maxFrames() || queuedBytes() > budgetBytes()) {
         error = new MediaOpenError('resource', `浏览器解码输出超过队列上限：${JSON.stringify(snapshot())}`);
         clearFrames();
       }
       notify?.();
     },
     error(e) { error = e; notify?.(); },
-  };
-  let decoder: VideoDecoder;
-  try { decoder = new VideoDecoder(callbacks); }
-  catch (failure) { throw codecFailure(failure); }
-  const restart = (next: VideoDecoderConfig) => {
-    try {
-      decoder.reset();
-      decoder.configure(next);
-    } catch (failure) { throw codecFailure(failure); }
-    needsKey = true;
-    outstanding = 0;
-  };
-  const flush = async () => {
-    try { await decoder.flush(); }
-    catch (failure) { throw codecFailure(failure); }
-  };
-  try { decoder.configure(config); }
-  catch (failure) {
-    if (decoder.state !== 'closed') decoder.close();
-    throw codecFailure(failure);
-  }
-  const snapshot = () => ({ queuedFrames: frames.length, queuedBytes, outstanding, decodeQueueSize: decoder.decodeQueueSize, reorderFrames, inputWindow: inputWindow(), maxFrames: maxFrames(), budgetBytes: budgetBytes(), largestFrameBytes, peakFrames, peakBytes });
+  });
+  try { decoder.configure(config); } catch (error) { decoder.close(); throw error; }
+  const snapshot = () => ({ queuedFrames: frames.length, queuedBytes: queuedBytes(), outstanding, decodeQueueSize: decoder.decodeQueueSize, reorderFrames, inputWindow: inputWindow(), maxFrames: maxFrames(), budgetBytes: budgetBytes(), largestFrameBytes, peakFrames, peakBytes });
   const check = () => { if (error) throw packetDecodeError(error, `浏览器 ${index.codec} 解码器，队列 ${JSON.stringify(snapshot())}`); };
   const waitForOutput = () => new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => { notify = undefined; reject(new MediaOpenError('decode', `浏览器解码输出超时：${JSON.stringify(snapshot())}`)); }, 5000);
@@ -169,25 +136,16 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
       const nextReorder = next.codec === 'hevc' ? hevcReorderFrames(next.description) : 0;
       if (nextReorder === null) throw new MediaOpenError('decode', '无法确定 HEVC 配置的帧重排上限。');
       const parsed = packetDecoderConfig(next);
-      const nextConfig = parsed && await preferredVideoConfig({ ...parsed, optimizeForLatency: true }).catch(e => { throw codecFailure(e); });
+      const nextConfig = parsed && await preferredVideoConfig({ ...parsed, optimizeForLatency: true });
       if (!nextConfig) throw new MediaOpenError('decode', `浏览器不支持切换后的 ${next.codec} 视频配置。`);
-      clearFrames();
-      restart(nextConfig);
-      config = nextConfig; currentIndex = next; geometry = next.codec === 'hevc' ? hevcGeometry(next.description) : next.codec==='h264'?avcGeometry(next.description):null; error = null; minimum = -Infinity; reorderFrames = nextReorder; drained = false;
+      clearFrames(); decoder.reset(); decoder.configure(nextConfig); needsKey = true;
+      config = nextConfig; currentIndex = next; geometry = next.codec === 'hevc' ? hevcGeometry(next.description) : next.codec==='h264'?avcGeometry(next.description):null; outstanding = 0; error = null; minimum = -Infinity; reorderFrames = nextReorder; drained = false;
     },
-    reset() {
-      clearFrames();
-      restart(config!);
-      error = null;
-      minimum = -Infinity;
-      drained = false;
-    },
+    reset() { clearFrames(); decoder.reset(); decoder.configure(config!); needsKey = true; outstanding = 0; error = null; minimum = -Infinity; drained = false; },
     async send(bytes, packet) {
       check();
       if (hasOutput()) return false;
-      // The callback releases a bounded input slot. Wait only under pressure,
-      // keeping the accepted reorder window intact even when inputs are cached.
-      while (outstanding >= inputWindow()) {
+      if (outstanding >= inputWindow()) {
         await waitForOutput(); check();
         if (hasOutput()) return false;
       }
@@ -197,16 +155,12 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
           const next={codec:currentIndex.codec,description};
           const nextGeometry=avcGeometry(description),parsed=flvDecoderConfig(next);
           if(!nativeAvcCompatible(nextGeometry)||!parsed)throw new MediaOpenError('decode','AVC 带内参数集需要软件解码。');
-          const nextConfig = await preferredVideoConfig({ ...parsed, optimizeForLatency: true }).catch(e => { throw codecFailure(e); });
+          const nextConfig=await preferredVideoConfig({...parsed,optimizeForLatency:true});
           if(!nextConfig)throw new MediaOpenError('decode','浏览器不支持 AVC 带内配置切换。');
           // Drain with OLD geometry, retain those outputs, then accept the new
           // configuration. A prefetched SPS must not relabel older pictures.
-          await flush();
-          check();
-          restart(nextConfig);
-          config = nextConfig;
-          currentIndex = next;
-          geometry = nextGeometry;
+          await decoder.flush();check();decoder.reset();decoder.configure(nextConfig);needsKey=true;
+          config=nextConfig;currentIndex=next;geometry=nextGeometry;outstanding=0;
         }
       }
       // WebCodecs AV1 has no description field. Include sequence-header OBUs
@@ -221,54 +175,40 @@ export async function nativeFlvDecoder(index: PacketDecodeIndex, initialConfig?:
       if (hasOutput()) return false;
       drained = false;
       outstanding++;
-      try {
-        decoder.decode(new EncodedVideoChunk({
-          type: key ? 'key' : 'delta', timestamp: packet.pts - timestampOrigin, data: bytes as Uint8Array<ArrayBuffer>,
-        }));
-      } catch (failure) {
-        outstanding--;
-        throw codecFailure(failure);
-      }
+      decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: packet.pts - timestampOrigin, data: bytes as Uint8Array<ArrayBuffer> }));
       needsKey = false;
+      // Give hardware output a chance to run without accumulating an entire GOP.
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
       check();
     },
     receive(target) {
       minimum = target; check();
-      while (frames.length && frames[0].pts < target) takeFrame().frame.close();
+      frames.sort((a, b) => a.pts - b.pts);
+      while (frames.length && frames[0].pts < target) frames.shift()!.frame.close();
       if (!hasOutput()) return null;
-      const { frame, pts, description } = takeFrame();
+      const output = frames.shift();
+      if (!output) return null;
+      const { frame, pts, description } = output;
       return {pts,width:frame.displayWidth,height:frame.displayHeight,frame,description};
     },
-    async drain() { await flush(); check(); drained = true; },
+    async drain() { await decoder.flush(); check(); drained = true; },
     close() { error = new MediaOpenError('decode', '解码器已关闭。'); notify?.(); clearFrames(); if (decoder.state !== 'closed') decoder.close(); },
   };
 }
 
+// Emscripten's generated module has a dynamically named C API.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function wasmFlvDecoder(index: PacketConfiguration, glueURL: string, wasmBinary?: Uint8Array, budget: DecodeThreads = 1): Promise<PacketDecoder> {
   const threads = decodeThreadsForCodec(budget, index.codec);
   const tuning = index.codec === 'vvc' && typeof budget === 'object' ? budget.vvcTuning : undefined;
-  const runtime = await loadCore(glueURL, wasmBinary, undefined, tuning?.threads ?? threads);
-  const { core } = runtime;
-  let ctx = 0, closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    try { if (ctx) core._vp_destroy(ctx); }
-    finally { runtime.release(); }
-  };
-  try {
-    requireFrameAbi(core);
-    core._vp_set_threads(threads);
-    if (index.codec === 'vvc' && typeof budget === 'object') core._vp_set_vvc_frame_contexts?.(budget.vvcFrameContexts);
-    ctx = core._vp_create();
-    if (!ctx) throw new MediaOpenError('resource', '无法创建 FLV 解码上下文。');
-    return openWasmPackets(index, runtime, ctx, tuning, close);
-  } catch (error) { close(); throw error; }
-}
-
-function openWasmPackets(index: PacketConfiguration, { core, heap }: Awaited<ReturnType<typeof loadCore>>, ctx: number,
-  tuning: Parameters<typeof createVvcTuner>[3], close: () => void): PacketDecoder {
+  const { core, heap } = await loadCore(glueURL, wasmBinary, undefined, tuning?.threads ?? threads);
+  requireFrameAbi(core);
   if (typeof core._vp_packet_open !== 'function') throw new MediaOpenError('decode', 'WASM core 版本过旧，请同步带 FLV 压缩包接口的产物。');
+  const call = (name: string, types: string[], args: unknown[], result: string | null = 'number') => core.ccall(name, result, types, args);
+  call('vp_set_threads', ['number'], [threads], null);
+  if (index.codec === 'vvc' && typeof budget === 'object') core._vp_set_vvc_frame_contexts?.(budget.vvcFrameContexts);
+  const ctx = call('vp_create', [], []);
+  if (!ctx) throw new MediaOpenError('resource', '无法创建 FLV 解码上下文。');
   const tuner = createVvcTuner(core, heap, ctx, tuning);
   const configure = (next: PacketConfiguration) => {
     const description = next.codec === 'av1' ? next.description.subarray(4) : next.description;
@@ -282,18 +222,18 @@ function openWasmPackets(index: PacketConfiguration, { core, heap }: Awaited<Ret
         const ptr=core._malloc(40) >>> 0;if(!ptr)throw new MediaOpenError('resource','Cannot allocate packet parameters');
         const p=next.codecParameters;
         try{const view=new DataView(heap().buffer);[1,40,p.width,p.height,p.sarNum,p.sarDen,p.colorPrimaries,p.colorTransfer,p.colorSpace,p.colorRange].forEach((v,i)=>view.setInt32(ptr+i*4,v,true));
-          status=core.ccall('vp_packet_open_config','number',['number','string','number','number','number'],[ctx,next.codec,extra,description.length,ptr]);
+          status=call('vp_packet_open_config',['number','string','number','number','number'],[ctx,next.codec,extra,description.length,ptr]);
         }finally{core._free(ptr);}
-      }else status=core.ccall('vp_packet_open', 'number', ['number', 'string', 'number', 'number'], [ctx, next.codec, extra, description.length]);
+      }else status=call('vp_packet_open', ['number', 'string', 'number', 'number'], [ctx, next.codec, extra, description.length]);
       if(status!==0) throw new MediaOpenError('decode', `WASM 无法初始化 ${next.codec} 解码器。`);
     } finally { core._free(extra); }
   };
-  configure(index);
+  try { configure(index); } catch (error) { call('vp_destroy', ['number'], [ctx], null); throw error; }
   const canRetry = typeof core._vp_packet_try_send === 'function';
   let packetPending = false;
   const submit = (pts: bigint, dts: bigint, key: number, eof: number) => {
-    const status = canRetry ? core._vp_packet_try_send(ctx, pts, dts, key, eof)
-      : core.ccall('vp_packet_send', 'number', ['number', 'i64', 'i64', 'number', 'number'], [ctx, pts, dts, key, eof]);
+    const status = call(canRetry ? 'vp_packet_try_send' : 'vp_packet_send',
+      ['number', 'i64', 'i64', 'number', 'number'], [ctx, pts, dts, key, eof]);
     if (canRetry && status === 1) return false;
     if (status !== 0) throw new MediaOpenError('decode', `WASM 无法提交${eof ? '解码结束信号' : '视频包'}（返回值 ${status}）。`);
     return true;
@@ -303,14 +243,14 @@ function openWasmPackets(index: PacketConfiguration, { core, heap }: Awaited<Ret
     kind: 'ffmpeg-wasm', tuneVvc, recordInputWait: tuneVvc ? tuner!.recordInputWait : undefined,
     async reconfigure(next) { packetPending = false; configure(next); },
     metadata() {
-      return { ...decoderConcurrency(core, ctx), colorSource: 'decoder', pixelFormat: typeof core._vp_pixel_format === 'function' ? core.ccall('vp_pixel_format', 'string', ['number'], [ctx]) || null : null,
-        color: ffmpegColorInfo({ colorPrimaries: core.ccall('vp_color_primaries', 'number', ['number'], [ctx]), colorTransfer: core.ccall('vp_color_transfer', 'number', ['number'], [ctx]),
-          colorSpace: core.ccall('vp_color_space', 'number', ['number'], [ctx]), colorRange: core.ccall('vp_color_range', 'number', ['number'], [ctx]) }) };
+      return { ...decoderConcurrency(core, ctx), colorSource: 'decoder', pixelFormat: typeof core._vp_pixel_format === 'function' ? call('vp_pixel_format', ['number'], [ctx], 'string') || null : null,
+        color: ffmpegColorInfo({ colorPrimaries: call('vp_color_primaries', ['number'], [ctx]), colorTransfer: call('vp_color_transfer', ['number'], [ctx]),
+          colorSpace: call('vp_color_space', ['number'], [ctx]), colorRange: call('vp_color_range', ['number'], [ctx]) }) };
     },
-    reset() { packetPending = false; core._vp_packet_reset(ctx); },
+    reset() { packetPending = false; call('vp_packet_reset', ['number'], [ctx], null); },
     async send(bytes, packet) {
       if (!packetPending) {
-        const ptr = core._vp_packet_alloc(ctx, bytes.length) >>> 0;
+        const ptr = call('vp_packet_alloc', ['number', 'number'], [ctx, bytes.length], 'pointer');
         if (!ptr) throw new MediaOpenError('resource', '无法分配视频包内存。');
         checkedHeap(heap(), ptr, bytes.length, '写入压缩视频包').set(bytes, ptr);
       }
@@ -319,20 +259,19 @@ function openWasmPackets(index: PacketConfiguration, { core, heap }: Awaited<Ret
       return !packetPending;
     },
     receive(minimum, recycle) {
-      const status = core._vp_packet_receive(ctx, BigInt(minimum));
+      const status = call('vp_packet_receive', ['number', 'i64'], [ctx, BigInt(minimum)]);
       if (status < 0) throw new MediaOpenError('decode', 'WASM 无法解码 FLV 视频包。');
       if (!status) return null;
       const output=readWasmFrame(core,heap,ctx,recycle);
       return {...output,width:output.description.width,height:output.description.height};
     },
     async drain() { return submit(0n, 0n, 0, 1); },
-    close,
+    close() { call('vp_destroy', ['number'], [ctx], null); },
   };
 }
 
 export function packetDecodeError(error: unknown, context: string): MediaOpenError {
-  const stage = error instanceof MediaOpenError ? error.stage : 'decode', code = error instanceof MediaOpenError ? error.code : undefined;
-  const result = new MediaOpenError(stage, `${context}失败：${error instanceof Error ? error.message : String(error)}`, code);
+  const result = new MediaOpenError(error instanceof MediaOpenError ? error.stage : 'decode', `${context}失败：${error instanceof Error ? error.message : String(error)}`);
   result.cause = error;
   return result;
 }

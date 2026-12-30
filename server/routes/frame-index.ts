@@ -6,45 +6,11 @@ import { FFMPEG_INDEX_BYTES } from '../../shared/media/indexing/ffmpeg-index-cac
 import { FLV_MEDIA_INDEX_IDENTITY, isJsPacketIndexKind, parseMediaIndexIdentity } from '../../shared/media/indexing/media-index-identity.ts';
 import type { MediaIndexIdentity, MediaIndexKind } from '../../shared/media/indexing/media-index-identity.ts';
 import { AdminError, adminWriteAllowed, readAdminJson } from '../admin.ts';
-import { readRequestBody } from '../request-body.ts';
 import { adminErrorBody } from '../admin-error.ts';
 import { sendJson } from '../http-utils.ts';
 import type { RouteContext } from './context.ts';
 import { INDEX_STREAM_BATCH_BYTES, INDEX_STREAM_LEASE_MS, requestsMediaIndexStream, beginMediaIndexStream,
   writeMediaIndexEvent, sendMediaIndexStream, sendFfmpegRecordStream } from './index-stream.ts';
-
-import type { FrameIndexBuildResult as BuildResult } from '../frame-index-protocol.ts';
-type Waiter = { resolve: (value: BuildResult | undefined) => void; reject: (error: unknown) => void };
-const subscribers = new WeakMap<Promise<BuildResult>, Set<Waiter>>();
-
-// One continuation per shared build. A race against close per GET would keep a
-// promise reaction for every disconnected request until a long build settles.
-function buildSubscribers(build: Promise<BuildResult>) {
-  const existing = subscribers.get(build);
-  if (existing) return existing;
-  const waiters = new Set<Waiter>();
-  subscribers.set(build, waiters);
-  void build.then(result => {
-    subscribers.delete(build);
-    for (const waiter of waiters) waiter.resolve(result);
-  }, error => {
-    subscribers.delete(build);
-    for (const waiter of waiters) waiter.reject(error);
-  });
-  return waiters;
-}
-
-async function waitForBuild(build: Promise<BuildResult>, response: ServerResponse) {
-  if (response.destroyed) return;
-  const waiters = buildSubscribers(build);
-  let waiter!: Waiter;
-  const promise = new Promise<BuildResult | undefined>((resolve, reject) => { waiter = { resolve, reject }; });
-  waiters.add(waiter);
-  const close = () => waiter.resolve(undefined);
-  response.once('close', close);
-  try { return await promise; }
-  finally { waiters.delete(waiter); response.off('close', close); }
-}
 
 /** Frame index identity, request limits and response lifecycle belong here.
  * The transport owns NDJSON framing, backpressure, resume and stream leases. */
@@ -105,7 +71,6 @@ export async function handleFrameIndexRoute(library: RouteContext['library'], re
         if (req.method === 'GET') {
           const cached = await library.indexJobs.call('has', { id: entry.id, version, identity });
           const epoch = await library.indexJobs.call('epoch');
-          if (res.destroyed) return true;
           const pending = library.indexJobs.observeBuild({id:entry.id,version,identity,epoch});
           pending?.unsubscribe();
           if (kind === 'ffmpeg' && streamingGet && (cached || pending)) {
@@ -121,7 +86,6 @@ export async function handleFrameIndexRoute(library: RouteContext['library'], re
               indexStreamTimer = setTimeout(() => res.destroy(), INDEX_STREAM_LEASE_MS);
               await writeMediaIndexEvent(res, {
                 type: 'manifest', protocol: 1, epoch, kind, state: 'building',
-                ...(kind === 'js-ts' ? { buildId: pending.buildId } : {}),
                 batchBytes: INDEX_STREAM_BATCH_BYTES,
               });
             }
@@ -148,16 +112,12 @@ export async function handleFrameIndexRoute(library: RouteContext['library'], re
               });
             };
             const observer = library.indexJobs.observeBuild({id:entry.id,version,identity,epoch},{onProgress});
-            let built: BuildResult | undefined;
-            try { built = await waitForBuild(pending.promise, res); }
-            finally { observer?.unsubscribe(); }
-            if (!built || res.destroyed) return true;
-            await progressTail;
-            if (res.destroyed) return true;
+            let built: {built:boolean;epoch:number};
+            try {built = await pending.promise; await progressTail;}
+            finally {observer?.unsubscribe();}
             if (built.built && !await library.source(entry.id,version))
               throw new AdminError(409,'媒体已改变，未保存旧索引。');
           }
-          if (res.destroyed) return true;
           const bytes = await library.indexJobs.call('get', { id: entry.id, version, identity });
           if (res.destroyed) return true;
           if (streamingGet) {
@@ -177,7 +137,19 @@ export async function handleFrameIndexRoute(library: RouteContext['library'], re
         releaseUpload = library.indexJobs.acquireUpload();
         if (!String(req.headers['content-type']).startsWith('application/json')) throw new AdminError(400, '请提交 JSON 索引。');
         const limit = (kind === 'ffmpeg' ? FFMPEG_INDEX_BYTES : isJsPacketIndexKind(kind) ? JS_TS_INDEX_BYTES : FLV_INDEX_BYTES) + 1024;
-        const bytes = await readRequestBody(req, limit, () => new AdminError(413, '帧索引过大。'));
+        if (Number(req.headers['content-length']) > limit) throw new AdminError(413, '帧索引过大。');
+        const chunks: Buffer[] = []; let size = 0;
+        const timeout = setTimeout(() => req.destroy(new Error('索引上传超时。')), 30000);
+        try {
+          for await (const chunk of req) {
+            size += (chunk as Buffer).length;
+            if (size > limit) throw new AdminError(413, '帧索引过大。');
+            chunks.push(chunk as Buffer);
+          }
+        } finally { clearTimeout(timeout); }
+        const bytes = new Uint8Array(size); let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        chunks.length = 0;
         if (res.destroyed || !await library.source(entry.id, version)) throw new AdminError(409, '媒体已改变，未保存旧索引。');
         const result = await library.indexJobs.call('put', {
           bytes, size: entry.size, id: entry.id, version, identity,

@@ -1,4 +1,4 @@
-import { requestAuthority, sameOriginAction } from './http.ts';
+import { requestAuthority } from './http.ts';
 import type { IncomingMessage } from './http.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -15,7 +15,8 @@ export function localRequest(req: IncomingMessage) {
 }
 
 export function allowReveal(req: IncomingMessage) {
-  return localRequest(req) && sameOriginAction(req, 'reveal');
+  if (!localRequest(req) || req.headers['x-voidplayer-action'] !== 'reveal') return false;
+  try { return isLoopback(new URL(req.headers.origin ?? '').hostname); } catch { return false; }
 }
 
 export async function revealFile(absolutePath: string) {

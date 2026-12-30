@@ -26,9 +26,6 @@ test('shared commands use explicit anchors and do not mutate the caller or requi
   assert.equal(result.mark.author?.id, actor.id);
   assert.equal(result.mark.slot, 'H');
   assert.equal(result.mark.frame.sourcePtsUs, -40000);
-  for (const client of [{ kind: 'http', extra: 'untrusted' }, Object.assign([], { kind: 'agent' })]) {
-    assert.throws(() => parseAnnotationOperation({ ...operation, client }), { status: 400, code: 'invalid-client' });
-  }
   for (const bad of [null, {}, { ...operation, revision: -1 }, { ...operation, client: { kind: 'root' } }, { ...operation, client: { kind: 'agent', id: 'bad\nlabel' } }]) {
     assert.throws(() => parseAnnotationOperation(bad), { status: 400 });
   }
@@ -73,8 +70,6 @@ test('bounded history paginates, distinguishes shared-clock gaps, and tells slow
     assert.equal(reset.resetRequired, true); assert.equal(reset.reason, 'history-expired');
     assert.equal(reset.events.length, 0); assert.equal(reset.cursor, ANNOTATION_EVENT_RETENTION + 3);
     assert.equal(reset.snapshotUrl, '/api/annotations/media/default?after=0');
-    assert.equal(store.mutate('default', { ...create, revision: 0, operationId: 'op-0' }, actor).revision, 1,
-      'a retry outlives the event window');
     assert.equal(store.changes('default').entries[0].revision, ANNOTATION_EVENT_RETENTION + 2);
     assert.deepEqual(mergeAnnotationEvents(store.events('default').events, reset), []);
     const page = store.events('default', 3);
@@ -119,27 +114,8 @@ test('v1 databases keep receipts and records while announcing the unavailable ev
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('v6 preserves legacy text receipts and refuses unknown future encodings', () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'vp-candidate-schema-')), file = path.join(dir, 'annotations.sqlite');
-  let store: AnnotationStore | undefined = fixtureStore(file);
-  try {
-    const op = command(), record = store.mutate('default', op, actor);
-    store.close();
-    store = undefined;
-    for (const version of [3, 5]) {
-      const db = openIndexDatabase(file);
-      db.exec('PRAGMA user_version=' + version);
-      db.close();
-      store = fixtureStore(file);
-      assert.deepEqual(store.read('default', record.id), record);
-      assert.deepEqual(store.mutate('default', op, actor), record);
-      store.close();
-      store = undefined;
-    }
-    const db = openIndexDatabase(file);
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 6);
-    db.exec('PRAGMA user_version=7');
-    db.close();
-    assert.throws(() => fixtureStore(file), /更新的程序/);
-  } finally { store?.close(); rmSync(dir, { recursive: true, force: true }); }
+test('candidate/CAMBI-capable database v5 keeps old records/receipts and rejects future schemas',()=>{
+ const dir=mkdtempSync(path.join(os.tmpdir(),'vp-candidate-schema-')),file=path.join(dir,'annotations.sqlite');let store:AnnotationStore|undefined=fixtureStore(file);
+ try{const op=command(),record=store.mutate('default',op,actor);store.close();store=undefined;let db=openIndexDatabase(file);db.exec('PRAGMA user_version=3');db.close();store=fixtureStore(file);assert.deepEqual(store.read('default',record.id),record);assert.deepEqual(store.mutate('default',op,actor),record);store.close();store=undefined;db=openIndexDatabase(file);assert.equal(db.prepare('PRAGMA user_version').get()!.user_version,5);db.exec('PRAGMA user_version=6');db.close();assert.throws(()=>fixtureStore(file),/更新的程序/);
+ }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
 });

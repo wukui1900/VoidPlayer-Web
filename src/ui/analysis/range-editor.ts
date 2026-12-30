@@ -1,4 +1,3 @@
-import { diagnosticMessage } from '../diagnostic-message.ts';
 import { msg, t } from '../../i18n.ts';
 import { formatTime } from '../../../shared/review/model.ts';
 import type { Slot } from '../../../shared/review/model.ts';
@@ -226,12 +225,7 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
         // 键盘提交/取消后焦点回到胶囊，下一次 Escape 才能关闭编辑器。
         if (keyboardExit) { keyboardExit = false; pill.focus({ preventScroll: true }); }
       }, { signal });
-      const reportError = (error: unknown) => {
-        rangeError.textContent = diagnosticMessage(error instanceof Error ? error.message : String(error));
-        rangeError.hidden = false;
-      };
-      const editor = installTimeInput(input, {
-        failed: reportError,
+      installTimeInput(input, {
         read: () => edgeValue(edge), format: formatAxis,
         parse: raw => {
           try {
@@ -242,13 +236,13 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
             rangeError.hidden = true;
             return value;
           } catch (error) {
-            reportError(error);
+            rangeError.textContent = error instanceof Error ? error.message : String(error);
+            rangeError.hidden = false;
             throw error;
           }
         },
         commit: async value => { const range = viewRange(); rangeError.hidden = true; setView(edge === 'start' ? value : range.start, edge === 'start' ? range.end : value); },
       });
-      signal.addEventListener('abort', editor.dispose, { once: true });
     }
   }
 
@@ -371,7 +365,7 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
       else setView(Math.max(domain.start, range.start), Math.min(domain.end, Math.max(Math.max(domain.start, range.start) + MIN_SPAN_US, value)));
     };
     handle.addEventListener('mousedown', event => event.preventDefault(), { signal });
-    handle.addEventListener('pointerdown', event => { if (event.button !== 0) return; if (document.activeElement === handle) handle.blur(); cancelRangeEdits(); event.preventDefault(); dragOrigin = { x: event.clientX, value: edgeValue(handle.dataset.edge as RangeEdge) }; handle.dataset.dragging = 'true'; handle.setPointerCapture(event.pointerId); }, { signal });
+    handle.addEventListener('pointerdown', event => { if (event.button !== 0) return; if (document.activeElement === handle) handle.blur(); cancelRangeEdits(); event.preventDefault(); dragOrigin = { x: event.clientX, value: Number(handle.getAttribute('aria-valuenow')) }; handle.dataset.dragging = 'true'; handle.setPointerCapture(event.pointerId); }, { signal });
     handle.addEventListener('pointermove', event => {
       if (!handle.hasPointerCapture(event.pointerId) || !dragOrigin) return;
       const domain = dataDomainBounds(), geometry = rangeGeometry();
@@ -380,7 +374,7 @@ export function installAnalysisRangeEditor(deps: AnalysisRangeEditorDeps) {
     handle.addEventListener('pointerup', event => { if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId); }, { signal });
     handle.addEventListener('lostpointercapture', () => { dragOrigin = undefined; delete handle.dataset.dragging; }, { signal });
     handle.addEventListener('keydown', event => {
-      const domain = dataDomainBounds(), value = edgeValue(handle.dataset.edge as RangeEdge);
+      const domain = dataDomainBounds(), value = Number(handle.getAttribute('aria-valuenow'));
       if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); apply(event.key === 'Home' ? domain.start : domain.end); }
       else if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); apply(value + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 1_000_000 : 100_000)); }
     }, { signal });

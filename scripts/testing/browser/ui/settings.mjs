@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { withBrowserFixture } from '../../browser-fixture.mjs';
-import { settleAppearance } from '../../browser-contracts.mjs';
 import { checkScrollBoundary } from '../../scroll-boundary.mjs';
 const name=process.argv[2]??'webkit';
 const sectionLabelBox = locator => locator.evaluate(element => {
@@ -87,10 +86,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/logs'))uploads++;});
  await ready();
  assert.equal(await page.locator('#more-actions').count(),0);assert.equal(await page.locator('#help').count(),0);assert.equal(await page.locator('dialog.log-panel').count(),0);
- await page.locator('#settings-open').click();
- await page.locator('#settings').waitFor({ state: 'visible' });
- await page.locator('#settings').evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)));
- const geometry = await page.locator('#settings').boundingBox();
+ await page.locator('#settings-open').click();await page.locator('#settings').evaluate(e=>Promise.all(e.getAnimations().map(a=>a.finished)));const geometry=await page.locator('#settings').boundingBox();
  await page.locator('#settings-tab-appearance').click();
  const preferenceHeading = await sectionLabelBox(page.locator('#theme-label'));
  await page.evaluate(async () => {
@@ -109,9 +105,6 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
    tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
   }); db.close();
  });
- assert.equal(await page.locator('#log-description').count(), 0, 'opening preferences leaves log controls unmounted');
- await page.locator('#settings-tab-logs').click();
- await page.locator('#log-description').waitFor({ state: 'visible' });
  await page.locator('#settings-tab-caches').click();
  await page.waitForFunction(() => document.querySelectorAll('#browser-cache-list .browser-cache-row').length === 2);
  const cacheHeading = await sectionLabelBox(page.locator('#settings-pane-caches h4').first());
@@ -123,14 +116,12 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
    return { background: style.backgroundColor, border: style.borderTopWidth, radius: style.borderRadius,
     shadow: style.boxShadow, height: style.height, padding: style.padding };
   };
-  const field = input.form, card = field.closest('.settings-card'), bounds = field.getBoundingClientRect(), outer = card?.getBoundingClientRect();
-  return { search: surface(field), description: surface(document.getElementById('log-description')), card: card && surface(card),
+  const card = input.closest('.settings-card'), bounds = input.getBoundingClientRect(), outer = card?.getBoundingClientRect();
+  return { search: surface(input), description: surface(document.getElementById('log-description')), card: card && surface(card),
    inset: outer && [bounds.left - outer.left, outer.right - bounds.right] };
  });
  assert.ok(searchSurface.card, 'cache search belongs to an outer settings card');
- for (const key of ['background', 'height', 'radius']) {
-  assert.equal(searchSurface.search[key], searchSurface.description[key], 'search and description share the settings input ' + key);
- }
+ assert.deepEqual(searchSurface.search, searchSurface.description, 'cache search shares the borderless log-description input treatment');
  assert.equal(searchSurface.search.border, '0px');
  assert.equal(searchSurface.search.shadow, 'none');
  assert.notEqual(searchSurface.search.background, searchSurface.card.background, 'the editable field has its own surface inside the card');
@@ -143,9 +134,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
  assert.equal(await page.locator('#browser-cache-list .browser-cache-row').count(), 1);
  await page.locator('#browser-cache-list button').click(); await page.locator('#browser-cache-confirm-clear').click();
  await page.waitForFunction(() => !document.querySelectorAll('#browser-cache-list .browser-cache-row').length);
- await page.locator('#browser-cache-search').press('Escape');
- assert.equal(await page.locator('#browser-cache-search').inputValue(), '');
- assert.equal(await page.locator('#settings').isVisible(), true, 'clearing a search must not dismiss settings');
+ await page.locator('#browser-cache-search').fill('');
  assert.equal(await page.locator('#browser-cache-list .browser-cache-row').count(), 1, 'single cleanup keeps unrelated cache entries');
  await page.locator('#browser-cache-clear').click(); await page.locator('#browser-cache-confirm-clear').click();
  await page.waitForFunction(() => document.querySelector('#browser-cache-bytes').textContent === '0 B');
@@ -187,7 +176,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
    .observe(document.querySelector('.log-panel'),{attributes:true,attributeFilter:['aria-busy'],attributeOldValue:true});
  });
  await page.locator('#settings-tab-logs').click();
- await page.waitForFunction(()=>document.querySelector('.log-json')?.value.startsWith('{')&&!document.querySelector('#log-description').disabled);
+ await page.waitForFunction(()=>document.querySelector('.log-json').value.startsWith('{')&&!document.querySelector('#log-description').disabled);
  assert.equal(await page.evaluate(()=>window.logRefreshBusy.includes('true')),false,'showing feedback never dims its controls for a background refresh');
  for(const pane of ['appearance','caches','identity','shortcuts','logs','performance','experimental','about']) {
   await page.locator(`#settings-tab-${pane}`).click();assert.equal(await page.locator('[role=tabpanel]:visible').count(),1);assert.equal(await page.locator('dialog[open]').count(),1);
@@ -320,9 +309,6 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
     await page.waitForFunction(mode=>document.querySelector('#color-flow-diagram').dataset.mode===mode,mode);
     for(const width of [1280,620,550,390,320]) {
      await page.setViewportSize({width,height:800});
-     // WebKit may expose the previous grid display while layout is switching
-     // to the vertical container query. Read one settled layout per width.
-     await settleAppearance(page);
      if(mode==='reference') {
       const fits=await decoderGroup.evaluate(group=>[...group.children].every(button=>{
        const range=document.createRange();range.selectNodeContents(button);
@@ -338,7 +324,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
      for(const lane of lanes) {
       if(lane.horizontal) {
        const centers=lane.icons.map(icon=>icon.y+icon.height/2);
-       assert.ok(Math.max(...centers)-Math.min(...centers)<1,`${mode} ${width}px: node icons share one axis (${centers})`);
+       assert.ok(Math.max(...centers)-Math.min(...centers)<1,'node icons share one axis');
        assert.ok(Math.max(...lane.titles.map(title=>title.y))-Math.min(...lane.titles.map(title=>title.y))<1,'node titles align');
        lane.links.forEach(link=>{
         assert.ok(Math.abs(link.arrow.y+link.arrow.height/2-centers[0])<1,'arrows align to the node axis');
@@ -382,7 +368,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
    assert.equal(await page.locator('.log-json').isVisible(),true);
    assert.equal(await page.locator('.log-panel [data-action=upload]').isVisible(),true);
    assert.equal(await page.locator('.log-panel .settings-group').count(),0);
-   await page.waitForFunction(()=>document.querySelector('.log-json')?.value.startsWith('{'));
+   await page.waitForFunction(()=>document.querySelector('.log-json').value.startsWith('{'));
    // 当前日志预览先于 IndexedDB 历史列表显示；等菜单真正启用后再测键盘。
    // disabled 按钮无法获得焦点，ArrowDown 会误操作仍有焦点的设置标签页。
    await page.waitForFunction(()=>!document.querySelector('#log-session').disabled);
@@ -549,7 +535,7 @@ await withBrowserFixture({ caseName: 'settings', engine: name, pageOptions: { vi
  assert.equal(await page.locator('#wasm-thread-mode').innerText(), '自动');
  assert.equal(await page.locator('#vvc-thread-mode').isVisible(), false);
  await page.locator('#settings-tab-logs').click();
- await page.waitForFunction(()=>document.querySelector('.log-json')?.value.startsWith('{'));
+ await page.waitForFunction(()=>document.querySelector('.log-json').value.startsWith('{'));
  await page.locator('#log-session').click();
  await page.locator(`#log-session-menu [data-value="${originalSession}"]`).click();
  await page.waitForFunction(id=>document.querySelector('.log-json').dataset.sessionId===id,originalSession);

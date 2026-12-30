@@ -1,4 +1,3 @@
-import { diagnosticMessage } from './diagnostic-message.ts';
 import { installAnnotationActivity } from './annotation-activity.ts';
 import { formatTime } from '../../shared/review/model.ts';
 import { mergeAnnotationEvents } from '../../shared/review/annotation-events.ts';
@@ -20,15 +19,13 @@ import { PollingCadence } from '../services/polling-cadence.ts';
 
 /** Each media version owns an independent cursor and draft queue. Layout changes never select an annotation collection. */
 export function installAnnotationSync(session: ReviewSession, editing: () => boolean) {
-  const storage = new AnnotationStorage(), life = new AbortController();
-  const client = localOnly ? undefined : new AnnotationClient(life.signal);
+  const storage = new AnnotationStorage(), life = new AbortController(), client = new AnnotationClient(life.signal);
   const activity = installAnnotationActivity(life.signal), eventsByTarget = new Map<string, AnnotationEvent[]>(), origins = new Map<string, string>();
   const pending = new AnnotationPendingQueue(), cadence = new PollingCadence(3000);
   const targets = new Map<string, { cursor: number; eventCursor?: number; epoch: number; initialized: boolean }>();
   const targetMedia = new Map<string, import('../../shared/media/types.ts').MediaInfo>();
   const assignments = new Map<string, string>(), versions = new Map<string, number>(), managed = new Set<string>();
-  let actor = localOnly ? 'local' : currentActor()?.id ?? 'local';
-  let available = false, working = false, saving = 0, generation = 0;
+  let actor = currentActor()?.id ?? 'local', available = false, working = false, saving = 0, generation = 0;
   let activityFailed = false, renderedConflicts = '';
   let idle: Promise<void> = Promise.resolve();
   let localFailure = false;
@@ -43,8 +40,8 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
   function status() {
     const conflicts = drafts.filter(draft => own(draft) && draft.conflict);
     const queued = drafts.filter(draft => own(draft) && !draft.space.startsWith('local-'));
-    const remote = available && (queued.length > 0 || session.getViewState().tracks.some(track => !!track.source));
-    const message = diagnosticMessage(failure) || (saving || pending.size ? t(msg('sync.savingLocal', '正在保存到本机…'))
+    const remote = available && (queued.length > 0 || session.getState().tracks.some(track => !!track.source));
+    const message = failure || (saving || pending.size ? t(msg('sync.savingLocal', '正在保存到本机…'))
       : conflicts.length ? t(msg('sync.pendingCount', '{n, plural, other {# 条标注需要处理}}'), { n: conflicts.length })
       : queued.length && remote ? t(msg('sync.savedPendingSync', '已存本机 · 等待同步'))
       : remote ? t(msg('sync.synced', '已同步')) : t(msg('sync.savedLocal', '已存本机')));
@@ -69,15 +66,15 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
         target.textContent = [media.find(item => item.id === mark.mediaId)?.name, formatTime(mark.frame.ptsUs)].filter(Boolean).join(' · ');
         row.append(target);
       }
-      reason.textContent = diagnosticMessage(draft.conflict ?? '');
+      reason.textContent = draft.conflict ?? '';
       const actions = document.createElement('div');
       actions.className = 'sync-conflict-actions';
-      const discard = document.createElement('button'); discard.type = 'button';
+      const discard = document.createElement('button');
       discard.textContent = t(msg('sync.useServer', '采用服务器版本'));
       discard.onclick = () => void resolve(draft, false);
       actions.append(discard);
       if (draft.desired) {
-        const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = t(msg('sync.keepCopy', '保留为新标注'));
+        const copy = document.createElement('button'); copy.textContent = t(msg('sync.keepCopy', '保留为新标注'));
         copy.onclick = () => void resolve(draft, true); actions.append(copy);
       }
       row.append(reason, actions);
@@ -131,7 +128,7 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
     }).catch(error => { localFailure = true; failure = (error as Error).message; }).finally(() => { saving--; status(); });
   });
   async function discover() {
-    for (const track of session.getViewState().tracks) {
+    for (const track of session.getState().tracks) {
       const target = await annotationTarget(track, location.href); targetState(target); targetMedia.set(target, track);
       if (track.source) origins.set(target, new URL(track.source.url, location.href).origin);
     }
@@ -165,7 +162,7 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
         const mark = documents.find(document => document.mark.id === id)?.mark;
         if (mark && preview.signature === thumbnailSignature(mark)) publishMarkPreview(id, preview);
       }
-      if (!localOnly && available && !target.startsWith('local-')) for (const record of records) if (!record.deleted) {
+      if (available && !target.startsWith('local-')) for (const record of records) if (!record.deleted) {
         if (!annotationThumbnails.get(record.id)?.url.startsWith('data:') || annotationThumbnails.get(record.id)?.signature !== thumbnailSignature(record.document.mark)) publishMarkPreview(record.id,
           { url: `/api/annotations/media/${target}/${record.id}/preview?revision=${record.revision}`, width: 320, height: 180 });
       }
@@ -176,7 +173,7 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
   }
   const uploaded = new Map<string, string>();
   async function uploadPreviews() {
-    if (!available || session.getViewState().playing || editing()) return;
+    if (!available || session.getState().playing || editing()) return;
     let count = 0;
     for (const [target, state] of targets) {
       if (target.startsWith('local-')) continue;
@@ -207,8 +204,8 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
       for (const [key, value] of pending.snapshot()) await persist(key, value);
       if (pending.size) return;
       localFailure = false;
-      if (client && available) for (const [target, state] of targets) {
-        if (target.startsWith('local-')) continue;
+      for (const [target, state] of targets) {
+        if (!available || target.startsWith('local-')) continue;
         for (const queued of (await storage.drafts(target, actorId)).filter(draft => own(draft) && !draft.conflict)) {
           if (stamp !== generation || actorId !== actor) return;
           const draft = await storage.change(queued.key, current => {
@@ -261,7 +258,7 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
       failure = '';
       if (stamp === generation) await apply();
       if (stamp === generation) activity.update(available ? 'media' : 'local', [...eventsByTarget.values()].flat().sort((a, b) => a.sequence - b.sequence).slice(-50), activityFailed, origins);
-      if (!localOnly && stamp === generation) await uploadPreviews().catch(() => {});
+      if (stamp === generation) await uploadPreviews().catch(() => {});
       cadence.observe([...targets].map(([target, state]) => [target, state.cursor, state.eventCursor]), activityFailed || !!saving || !!pending.size || drafts.some(draft => own(draft) && !draft.conflict));
     } catch (error) {
       if (!life.signal.aborted && stamp === generation) {
@@ -280,7 +277,7 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
   }, { signal: life.signal });
   let signature = '';
   const unsubscribe = session.subscribe(() => {
-    const next = session.getViewState().tracks.map(track => [track.id, track.source?.url].join(':')).join('|');
+    const next = session.getState().tracks.map(track => [track.id, track.source?.url].join(':')).join('|');
     if (next !== signature) { signature = next; cadence.reset(); void discover().then(apply).catch(error => { failure = (error as Error).message; status(); }); }
   });
   async function connect() {
@@ -298,14 +295,8 @@ export function installAnnotationSync(session: ReviewSession, editing: () => boo
   const resume = () => { cadence.reset(); if (!document.hidden) void sync(); };
   const timer = setInterval(() => { if (cadence.ready(!document.hidden)) void sync(); }, 1000);
   window.addEventListener('focus', resume, { signal: life.signal });
-  if (!localOnly) {
-    window.addEventListener('online', () => void connect(), { signal: life.signal });
-    window.addEventListener('voidplayer-identity-change', () => {
-      generation++;
-      actor = currentActor()?.id ?? 'local';
-      void connect();
-    }, { signal: life.signal });
-  }
+  window.addEventListener('online', () => void connect(), { signal: life.signal });
+  window.addEventListener('voidplayer-identity-change', () => { generation++; actor = currentActor()?.id ?? 'local'; void connect(); }, { signal: life.signal });
   document.addEventListener('visibilitychange', resume, { signal: life.signal });
   window.addEventListener('beforeunload', event => { if (saving || pending.size || localFailure) { event.preventDefault(); event.returnValue = ''; } }, { signal: life.signal });
   onLanguageChange(() => { renderedConflicts = ''; status(); }, life.signal);

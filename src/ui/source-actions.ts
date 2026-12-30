@@ -1,4 +1,3 @@
-import { diagnosticMessage } from './diagnostic-message.ts';
 import { buildInfo } from '../build-info.ts';
 import type { ToastStack } from './toast.ts';
 import { identityHealth } from '../services/identity.ts';
@@ -30,7 +29,7 @@ export function installSourceActions(session: ReviewSession, act: Action, onReco
     if (!target || refreshing || update.disabled) return;
     refreshing = true; update.disabled = true;
     try { await updates.refresh(target); }
-    catch (error) { updates.toasts.show(() => diagnosticMessage(error instanceof Error ? error.message : String(error)), { kind: 'warning' }); }
+    catch (error) { updates.toasts.show(error instanceof Error ? error.message : String(error), { kind: 'warning' }); }
     finally { refreshing = false; renderStatus(); }
   };
   const locations = new Map<string, Location>();
@@ -76,7 +75,7 @@ export function installSourceActions(session: ReviewSession, act: Action, onReco
       address:status.href, state:connection, rtt:state === 'connected' && rttMs !== undefined ? `${Math.round(rttMs)}ms` : '—',
     });
   }
-  function render(state = session.getViewState()) {
+  function render(state = session.getState()) {
     for (const slot of SLOTS) {
       const track = state.tracks.find(t => t.slot === slot);
       const copy = document.getElementById(`copy-path-${slot}`) as HTMLButtonElement;

@@ -78,29 +78,12 @@ try {
     for(const [key,counter] of [['AudioContext','contexts'],['AudioDecoder','decoders']])if(window[key]){const Native=window[key];window[key]=class extends Native{constructor(...args){super(...args);window.metadataEvidence[counter]++;}};}
     const NativeWorker=Worker;window.Worker=class extends NativeWorker{constructor(...args){super(...args);window.metadataEvidence.workers++;window.metadataEvidence.workerUrls.push(String(args[0]));this.addEventListener('message',e=>{if(e.data.type==='metadata-test-read')window.metadataEvidence.blobReads.push(e.data.read);});}};
     window.metadataRankGate={hold:false,pending:[]};
-    window.metadataHeaderGate = {
-      hold: false, pending: [],
-      async release() {
-        this.hold = false;
-        await Promise.all(this.pending.splice(0).map(send => send()));
-        await new Promise(requestAnimationFrame);
-      },
-    };
+    window.metadataHeaderGate={hold:false,pending:[]};
     const postMessage=Worker.prototype.postMessage;
     Worker.prototype.postMessage=function(message,...args){
      const send=()=>postMessage.call(this,message,...args);
      if(message.type==='analysis-rank'&&window.metadataRankGate.hold)window.metadataRankGate.pending.push(send);
-     else if (message.type === 'peek-audio' && window.metadataHeaderGate.hold) {
-       window.metadataHeaderGate.pending.push(() => new Promise(resolve => {
-         const reply = event => {
-           if (event.data.type !== 'cached-bytes' || event.data.id !== message.id) return;
-           this.removeEventListener('message', reply);
-           resolve();
-         };
-         this.addEventListener('message', reply);
-         send();
-       }));
-     } else send();
+     else if(message.type==='peek-audio'&&window.metadataHeaderGate.hold)window.metadataHeaderGate.pending.push(send);else send();
     };
    });
    await page.context().route(/\/assets\/(?:ffmpeg|packet)-worker-[^/]+\.js$/,async route=>{
@@ -119,10 +102,10 @@ try {
     await page.locator('#toggle-inspector').click();
     if(firstSnapshot){
      await page.waitForFunction(()=>window.metadataHeaderGate.pending.length>0);
-     await page.waitForFunction(() => document.querySelector('#track-selector button[aria-pressed=true] .slot')?.textContent === 'A');
+     await page.waitForTimeout(120);
      assert.equal(await page.locator('#track-selector button[aria-pressed=true] .slot').textContent(),'A','selection responds before cached headers');
      assert.equal(await page.locator('[data-metadata-group=container]').count(),0,'first details wait for cached facts instead of painting unknown rows');
-     await page.evaluate(() => window.metadataHeaderGate.release());
+     await page.evaluate(()=>{window.metadataHeaderGate.hold=false;for(const send of window.metadataHeaderGate.pending.splice(0))send();});
     }
     await page.waitForFunction(({presence,channels,codec})=>{const m=window.voidPlayer.getState().tracks[0].trackMetadata;return m?.audio.presence===presence&&(!channels||m.audio.tracks[0]?.channels===channels)&&(!codec||m.audio.tracks[0]?.codec===codec);},f);
     if(demuxSnapshot){
@@ -135,9 +118,7 @@ try {
     const displayed=await page.locator('[data-metadata-group=container] dd').allTextContents();
     assert.deepEqual(displayed,[f.format,...f.clocks],'time bases match independent ffprobe stream clocks');
     assert.equal(await page.locator('[data-file-properties] dt').textContent(),'大小');
-    assert.ok(f.bytes >= 1024 && f.bytes < 2 ** 20, 'the two-second fixtures are sized in KiB');
-    const kib = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }).format(f.bytes / 1024);
-    assert.equal(await page.locator('[data-file-properties] dd').textContent(), kib + ' KiB');
+    assert.equal(await page.locator('[data-file-properties] dd').textContent(),`${(f.bytes / 2 ** 20).toFixed(1)} MB`);
     assert.equal(metadata.container,f.format);if(f.rate)assert.equal(metadata.audio.tracks[0].sampleRate,f.rate);
     assert.deepEqual(await page.locator('[data-metadata-group] h3').allTextContents(),['封装','视频','音频']);
     assert.equal(await page.locator('[data-frame-timing] dt').count(),7);
@@ -232,11 +213,12 @@ try {
     await page.evaluate(()=>{window.metadataHeaderGate.hold=true;});
     await page.locator('#track-selector button').filter({has:page.locator('.slot',{hasText:'B'})}).click();
     await page.waitForFunction(()=>window.metadataHeaderGate.pending.length>0);
-    await page.waitForFunction(() => document.querySelector('#track-selector button[aria-pressed=true] .slot')?.textContent === 'B');
+    await page.waitForTimeout(120);
     assert.equal(await page.locator('#track-selector button[aria-pressed=true] .slot').textContent(),'B');
     assert.deepEqual(await page.locator('[data-metadata-group=container] dd').allTextContents(),confirmedContainer,'track switch retains coherent details while awaiting headers');
     await page.locator('#track-selector button').filter({has:page.locator('.slot',{hasText:'A'})}).click();
-    await page.evaluate(() => window.metadataHeaderGate.release());
+    await page.evaluate(()=>{window.metadataHeaderGate.hold=false;for(const send of window.metadataHeaderGate.pending.splice(0))send();});
+    await page.waitForTimeout(150);
     assert.equal(await page.locator('[data-inspector-title]').textContent(),'轨道 A','late metadata cannot replace the newly selected track');
     assert.deepEqual(await page.locator('[data-metadata-group=container] dd').allTextContents(),confirmedContainer);
     await tool(page,'remove_review_track',{slot:'B'});
@@ -267,9 +249,4 @@ try {
  }
  await writeFile(path.join(artifacts,'results.json'),JSON.stringify(reports,null,2));
 } catch(error){if(activePage)await saveBrowserFailure({page:activePage,directory:artifacts,name:engine,error,evidence});throw error;}
-finally {
-  await browser?.close();
-  if (server) await new Promise(resolve => server.close(resolve));
-  await library?.close();
-  await rm(temporary, { recursive: true, force: true });
-}
+finally{await browser?.close();await new Promise(r=>server?server.close(r):r());library?.close();await rm(temporary,{recursive:true,force:true});}

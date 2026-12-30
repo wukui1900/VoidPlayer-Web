@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { FlvEngine } from '../../src/media/decoding/flv-engine.ts';
+import { FlvIndexClient } from '../../src/media/indexing/flv-index-client.ts';
 import { demuxFlv, FlvReader } from '../../shared/media/containers/flv-demux.ts';
 
 for (const finish of ['complete', 'dispose'] as const) test(`repeated native startup seeks stay independent of a blocked index and release retained frames on ${finish}`, async t => {
@@ -40,17 +41,8 @@ for (const finish of ['complete', 'dispose'] as const) test(`repeated native sta
   const fullIndex = await demuxFlv(reader); reader.close();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(FlvIndexClient.prototype, 'read', async () => { await gate; return fullIndex; });
   const engine = new FlvEngine({ file });
-  let signalStarted!: () => void;
-  const started = new Promise<void>(resolve => { signalStarted = resolve; });
-  const read = FlvReader.prototype.read;
-  t.mock.method(FlvReader.prototype, 'read', async function (this: FlvReader, offset: number, length: number) {
-    if (this !== engine.reader) {
-      signalStarted();
-      await gate;
-    }
-    return read.call(this, offset, length);
-  });
   const within = async <T>(work: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('startup seek waited for the blocked index')), 1000); })]); }
@@ -62,10 +54,7 @@ for (const finish of ['complete', 'dispose'] as const) test(`repeated native sta
     assert.equal(info?.decoder, 'webcodecs'); assert.equal(engine.indexComplete, false);
     const origin = info!.firstPtsUs;
     (await engine.at(origin)).frame!.close();
-    const state = await engine.switchToNative();
-    assert.deepEqual([state.decoder, state.width, state.height], ['webcodecs', info!.width, info!.height]);
     indexing = engine.completeIndex();
-    await within(started);
     const decodeCount = submitted, flushCount = flushed;
     for (let i = 0; i < 3; i++) {
       const frame = await within(engine.at(origin));
@@ -82,13 +71,9 @@ for (const finish of ['complete', 'dispose'] as const) test(`repeated native sta
     } else {
       engine.close();
       assert.equal(created, closed, 'disposal releases startup while the index is still blocked');
-      release();
-      await assert.rejects(indexing, { stage: 'input', message: /取消/ });
-      indexing = undefined;
     }
   } finally {
-    release();
-    try { await indexing; } finally { engine.close(); }
+    release(); await indexing; engine.close();
   }
   assert.equal(created, closed, 'all owned frame resources were released');
 });

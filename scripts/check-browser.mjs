@@ -1,7 +1,6 @@
 // UI regressions against a fresh build, with an isolated local server and browser.
 // Usage: npm run test:browser -- [webkit|chromium]
 import assert from 'node:assert/strict';
-import { firstFrameReady, settleAppearance } from './testing/browser-contracts.mjs';
 import { mkdtemp, mkdir, copyFile, utimes, rm, access, realpath, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -122,7 +121,7 @@ try {
       await page.locator('#start-identity .start-identity-name').evaluate(el => getComputedStyle(el).color),
       'hovered brand uses the theme color');
     await brand.click();
-    await page.locator('#settings-pane-about').waitFor();
+    assert.equal(await page.locator('#settings-pane-about').isVisible(), true);
     await page.locator('#settings-close').click();
     await page.waitForFunction(() => !document.getElementById('settings')?.open && document.activeElement === document.getElementById('brand-about'));
     assert.equal(await brand.evaluate(el => document.activeElement === el), true, 'closing About restores focus to the brand');
@@ -141,7 +140,6 @@ try {
       const prefix = await page.locator('.start-identity-prefix').isVisible();
       assert.equal(prefix, (await page.locator('#start-panel').boundingBox()).width > 420, 'prefix responds to the width available to the recent panel');
       await page.locator('#start-identity').click();
-      await page.locator('#identity-save').waitFor();
       const combo = await page.locator('.identity-combo').boundingBox();
       const save = await page.locator('#identity-save').boundingBox();
       assert.ok(save.x >= combo.x + combo.width, 'confirmation stays to the right of the username field');
@@ -161,7 +159,7 @@ try {
 
   await check('non-video inputs explain the item and preserve the current review', async page => {
     await page.locator('#file-A').setInputFiles(path.join(fixtures,'ci_h264_smoke.mp4'));
-    await page.waitForFunction(firstFrameReady);
+    await page.waitForFunction(() => window.voidPlayer.getState().tracks[0]?.frame);
     const before = await page.evaluate(() => {
       const {tracks, positionUs, mediaLoad} = window.voidPlayer.getState();
       return {id:tracks[0].id, positionUs, mediaLoad};
@@ -350,7 +348,7 @@ try {
     await page.locator('#settings-close').click();
     await page.waitForFunction(() => !document.querySelector('#settings').open);
     await page.locator('#toggle-sources').click();
-    await settleAppearance(page);
+    await page.waitForTimeout(300);
     for (const theme of ['dark', 'light']) {
       await page.emulateMedia({colorScheme:theme});
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
@@ -718,7 +716,7 @@ try {
     await page.mouse.move(400, 90);
     await brand.hover(); await cinema.waitFor();
     await brand.click();
-    await page.locator('#settings-pane-about').waitFor();
+    assert.equal(await page.locator('#settings-pane-about').isVisible(), true, 'click opens About directly');
     assert.equal(await cinema.count(), 0);
     assert.equal(await brand.evaluate(el => getComputedStyle(el).opacity), '1', 'clicking the active title restores the toolbar');
   }, { reducedMotion: 'no-preference' });
@@ -728,7 +726,7 @@ try {
     await page.waitForTimeout(1300);
     assert.equal(await page.locator('.brand-cinema').count(), 0);
     await page.locator('#brand-about').click();
-    await page.locator('#settings-pane-about').waitFor();
+    assert.equal(await page.locator('#settings-pane-about').isVisible(), true);
   });
 
   await check('shortcut help and button tooltips use this platform', async page => {
@@ -824,7 +822,7 @@ try {
     await page.mouse.move(0, 0);
     await browseLibrary(page, entry.rootId, 'review/shots');
     const source = page.locator('#source-list .source-file');
-    await source.locator('.source-size-value').hover(); await page.waitForTimeout(500);
+    await source.hover(); await page.waitForTimeout(500);
     assert.equal(await page.locator('#control-tooltip').isVisible(), false, 'source row also suppresses a fully visible filename');
     const filename = source.locator('.filename');
     await filename.evaluate(el => {el.style.maxWidth='70px';});
@@ -836,13 +834,11 @@ try {
       return /^p.*….*\.mp4$/.test(shown) && shown.length < wider.length;
     }, widerLabel);
     assert.equal(await filename.textContent(), 'path-tooltip.mp4', 'the original name stays available');
-    // No pointer movement. A resize while the size label is hovered must
-    // reveal the newly clipped name and hide the tooltip again when it fits.
+    await source.locator('.source-meta').hover();
     await page.waitForFunction(name => !document.querySelector('#control-tooltip').hidden && document.querySelector('#control-tooltip').textContent.includes(name), fullName);
     await filename.evaluate(el => {el.style.maxWidth='';});
     await page.waitForFunction(() => !document.querySelector('#source-list .source-file .filename').hasAttribute('data-display'));
     await page.waitForFunction(() => document.querySelector('#control-tooltip').hidden);
-    assert.ok(await source.locator('.source-annotation-count').isHidden(), 'an unavailable annotation store does not imply zero marks');
   });
 
   await check('RGB control explains the required color pipeline before opening YUV choices', async page => {
@@ -854,8 +850,7 @@ try {
     assert.match(await page.locator('.toast-message').last().textContent(), /切换为“默认色彩”/);
     assert.equal(await page.locator('#channel-select-menu').evaluate(menu => menu.matches(':popover-open')), false);
     await page.locator('.toast-action').last().click();
-    await page.locator('#settings[open] #settings-tab-performance[aria-selected=true]').waitFor();
-    assert.equal(await page.locator('#settings-pane-performance').isVisible(), true);
+    assert.equal(await page.locator('#settings-tab-performance').getAttribute('aria-selected'), 'true');
     await page.locator('[data-color-mode=reference]').click();
     await page.waitForFunction(() => window.voidPlayer.getState().colorMode === 'reference');
     assert.equal(await page.locator('[data-color-mode=reference]').evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
@@ -1069,7 +1064,6 @@ try {
     await page.locator('#file-A').setInputFiles(path.join(fixtures,'ci_h264_smoke.mp4'));
     await page.waitForFunction(()=>!window.voidPlayer.getState().busy && !document.querySelector('#timeline').disabled);
     await panels(page,false); await page.locator('#toggle-analysis-overlay').click();
-    await page.locator('#bitstream-boundaries').waitFor({ state: 'visible' });
     const heights = await page.locator('#analysis-overlay-panel').evaluate(panel =>
       ['#bitstream-mode [data-mode="sizes"]', '#bitstream-boundaries'].map(id => panel.querySelector(id).getBoundingClientRect().height));
     assert.equal(heights[0], heights[1], 'mode choices match the display controls in height');
@@ -1397,26 +1391,14 @@ try {
     };
     await triggerWarning();
     await page.locator('#settings-open').click();
-    await page.locator('#settings .toast-warning').waitFor();
-    await warning.locator('.toast-message').evaluate(el => { el.textContent = 'Long playback warning. '.repeat(8); });
-    const originalSize = page.viewportSize();
-    for (const width of [1280, 620, 390]) {
-      await page.setViewportSize({ width, height: 720 });
-      await assertTop();
-      assert.equal(await warning.evaluate(toast => {
-        const message = toast.getBoundingClientRect(), tabs = document.querySelector('.settings-navigation').getBoundingClientRect();
-        return message.top >= tabs.bottom || message.bottom <= tabs.top || message.left >= tabs.right;
-      }), true, `persistent warning leaves the settings tabs usable at ${width}px`);
-    }
-    await page.setViewportSize(originalSize);
+    await assertTop();
     await warning.locator('.toast-close').click();
     await warning.waitFor({ state: 'detached' });
     assert.equal(await page.locator('#settings').evaluate(el => el.open), true);
     await triggerWarning();
     await assertTop();
     await warning.locator('.toast-action').click();
-    await page.locator('#settings[open] #settings-tab-logs[aria-selected=true]').waitFor();
-    assert.equal(await page.locator('#settings-pane-logs').isVisible(), true);
+    assert.equal(await page.locator('#settings-tab-logs').getAttribute('aria-selected'), 'true');
     await warning.waitFor({ state: 'detached' });
     await triggerWarning();
     await page.locator('#settings-close').click();
@@ -1469,7 +1451,6 @@ try {
     const containerFacts = await page.locator('[data-metadata-group=container] dd').allTextContents();
     assert.deepEqual(containerFacts, ['MP4', ...expectedClocks], 'library playback retains the actual HLG sample stream clocks');
     await page.locator('#toggle-analysis').click();
-    await page.locator('#analysis-diagrams [data-value="bitrate"]').waitFor({ state: 'visible' });
     for (const button of await page.locator('#analysis-diagrams [data-value]').all()) {
       const enabled = await button.getAttribute('aria-pressed') === 'true';
       if (enabled !== (await button.getAttribute('data-value') === 'bitrate')) await button.click();
@@ -1555,7 +1536,7 @@ try {
     await page.locator('#remove-track-A').click();
     await page.evaluate(async id => window.voidPlayer.tools.find(t => t.name === 'load_library_item').execute({ id, slot: 'A' }), replacement);
     // Removing the last track closes the inspector. Reopen it to publish the replacement's metadata and statistics.
-    if (await page.locator('#toggle-inspector').getAttribute('aria-expanded') !== 'true') await page.locator('#toggle-inspector').click();
+    if (!await page.locator('#inspector-panel').isVisible()) await page.locator('#toggle-inspector').click();
     await page.waitForFunction(previous => !previous.isConnected, previousStats);
     await page.locator('#inspect-playback').waitFor({ state: 'attached' });
     await previousStats.dispose();
@@ -1750,52 +1731,6 @@ try {
       const gap = right ? screens.x + screens.width - box.x - box.width : box.x - screens.x;
       assert.ok(gap >= 4 - .02 && gap < 5.02, `grip edge gap: ${gap}px`);
     };
-    const divider = page.locator('#divider');
-    const originalViewport = await page.evaluate(() => window.voidPlayer.getViewport());
-    const beforeToggle = await page.evaluate(() => window.voidPlayer.getState().tracks.map(t => [t.slot, t.frame.ptsUs]));
-    const hits = () => page.evaluate(() => {
-      const r = document.querySelector('.screens').getBoundingClientRect();
-      return [.05, .35, .8].map(x => document.elementFromPoint(r.x + r.width * x, r.y + r.height * .6)?.closest('.video-card')?.dataset.slot);
-    });
-    assert.deepEqual(await hits(), ['A', 'B', 'B']);
-    await grip.hover();
-    await grip.evaluate(node => {
-      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth').get;
-      let reads = 0;
-      Object.defineProperty(node, 'offsetWidth', { configurable: true, get() { reads++; return width.call(this); } });
-      window.readGripWidth = () => { delete node.offsetWidth; return reads; };
-    });
-    await page.locator('#divider[role="button"]').waitFor({ timeout: 5000 });
-    assert.equal(await page.evaluate(() => window.readGripWidth()), 0, 'arming never forces a grip layout measurement');
-    const round = await grip.boundingBox();
-    assert.equal(round.width, round.height);
-    assert.equal(await grip.textContent(), 'A/B');
-    assert.deepEqual(await hits(), ['A', 'B', 'B'], 'hover alone must not alter the wipe');
-    await grip.click();
-    assert.equal(await page.locator('.divider-line').isVisible(), false);
-    assert.deepEqual(await hits(), ['A', 'A', 'A']);
-    assert.equal(await grip.textContent(), 'A');
-    assert.deepEqual(await page.evaluate(() => window.voidPlayer.getViewport()), { ...originalViewport, splitPos: 1 });
-    await page.mouse.move(screens.x + screens.width * .75, screens.y + screens.height * .75);
-    await grip.click();
-    assert.deepEqual(await hits(), ['B', 'B', 'B']);
-    assert.equal(await grip.textContent(), 'B');
-    assert.deepEqual(await page.evaluate(() => window.voidPlayer.getViewport()), { ...originalViewport, splitPos: 0 });
-    assert.deepEqual(await page.evaluate(() => window.voidPlayer.getState().tracks.map(t => [t.slot, t.frame.ptsUs])), beforeToggle);
-    await page.mouse.down();
-    await page.mouse.move(screens.x + screens.width * .25, round.y + round.height / 2, { steps: 4 });
-    await page.mouse.up();
-    assert.equal(await page.locator('.divider-line').isVisible(), true);
-    assert.equal(await divider.getAttribute('role'), 'slider');
-    assert.deepEqual(await hits(), ['A', 'B', 'B']);
-    assert.ok(Math.abs((await page.evaluate(() => window.voidPlayer.getViewport().splitPos)) - .25) < .002);
-    await divider.press('Enter');
-    assert.deepEqual(await hits(), ['A', 'A', 'A']);
-    await divider.press('Enter');
-    assert.deepEqual(await hits(), ['B', 'B', 'B']);
-    await divider.press('Escape');
-    assert.deepEqual(await hits(), ['A', 'B', 'B']);
-    checkpoint('split hover switch, full-frame A/B, drag and keyboard return');
     const gripBox = await grip.boundingBox();
     const gripY = gripBox.y + gripBox.height / 2;
     await page.mouse.move(gripBox.x + gripBox.width / 2, gripY);
@@ -1807,26 +1742,6 @@ try {
     await page.mouse.up();
     await page.locator('#divider').press('ArrowRight');
     await assertGripGap(true);
-    // The enlarged target moves inward at the edge. Its animation must not
-    // eject a stationary pointer and repeatedly restart the hover timer.
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await grip.hover();
-    await page.locator('#divider[role="button"]').waitFor({ timeout: 5000 });
-    await grip.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)));
-    await settle(page);
-    assert.equal(await divider.getAttribute('role'), 'button');
-    await assertGripGap(true);
-    assert.ok(await page.evaluate(() => {
-      const line = document.querySelector('.divider-line').getBoundingClientRect();
-      const area = document.querySelector('.screens');
-      const cut = parseFloat(getComputedStyle(area).getPropertyValue('--split-x'));
-      return Math.abs(line.x + line.width / 2 - area.getBoundingClientRect().left - cut) < .05;
-    }), 'the armed line stays on the cut when the button shifts inward');
-    await page.mouse.down();
-    await page.mouse.up();
-    assert.deepEqual(await hits(), ['A', 'A', 'A']);
-    await divider.press('Escape');
-    await page.emulateMedia({ reducedMotion: 'reduce' });
     // B is smaller in uniform-pixel mode. The wipe can hide it completely
     // without either image leaving the stage, even with a small shared pan.
     await page.evaluate(() => window.voidPlayer.setViewport({ zoom: 1.25, offsetX: 80, offsetY: 15, splitPos: .5 }));
@@ -1915,8 +1830,8 @@ try {
     assert.deepEqual(await viewportSurface.boundingBox(), beforeFocus, 'exit restores the original viewport');
     await page.locator('#toggle-annotations').click();
     checkpoint('focus mode and viewport gestures verified');
-    await page.locator('#annotation-toolbar').waitFor({state:'visible'});
     assert.equal(await page.locator('#toggle-annotations').getAttribute('aria-expanded'),'true');
+    await page.locator('#annotation-toolbar').waitFor({state:'visible'});
     await page.locator('#toggle-analysis-overlay').click();
     await page.locator('#analysis-overlay-panel').waitFor({state:'visible'});
     await page.locator('#toggle-annotations').click();
@@ -1954,7 +1869,8 @@ try {
   await check('GPU startup shares programs and reuses unchanged workspace presentation safely', async page => {
     const entry = path.join(temporary, 'gpu-startup.ts');
     await writeFile(entry, `export {initializeGpuPresentation,refreshGpuColorMode,disposeGpuPresentation,keepNativeGpuResource} from ${JSON.stringify(path.join(root, 'src/presentation/webgpu-presenter.ts'))};
-      export {defaultPresentationSettings} from ${JSON.stringify(path.join(root, 'src/presentation/presentation-channel.ts'))};
+      export {setColorMode} from ${JSON.stringify(path.join(root, 'src/media/policy/color-mode.ts'))};
+      export {getColorOutput,setColorOutput} from ${JSON.stringify(path.join(root, 'shared/color/color-output.ts'))};
       export {createExternalSurface} from ${JSON.stringify(path.join(root, 'src/presentation/webgpu-color-surface.mjs'))};`);
     const fixture = await buildFixture({ configFile:false, logLevel:'silent', build:{ write:false, minify:false,
       lib:{ entry, formats:['iife'], name:'GpuStartupFixture' }, rolldownOptions:{output:{codeSplitting:false}} } });
@@ -1962,7 +1878,7 @@ try {
     await page.route('**/gpu-startup-fixture', route => route.fulfill({ contentType:'text/html', body:'<!doctype html><body></body>' }));
     await page.goto(`${base}/gpu-startup-fixture`); await page.addScriptTag({ content:script });
     const result = await page.evaluate(async () => {
-      const {initializeGpuPresentation,refreshGpuColorMode,disposeGpuPresentation,keepNativeGpuResource,defaultPresentationSettings,createExternalSurface} = GpuStartupFixture;
+      const {initializeGpuPresentation,refreshGpuColorMode,disposeGpuPresentation,keepNativeGpuResource,setColorMode,getColorOutput,setColorOutput,createExternalSurface} = GpuStartupFixture;
       const stats = { devices:0, pipelines:0 }, devices = [];
       const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
       let blockNext;
@@ -1989,12 +1905,12 @@ try {
       const assert = (condition, message) => { if (!condition) throw Error(message); };
       const nodes = () => [...document.querySelectorAll('.frame-presentation')];
       try {
-        const settings = { ...defaultPresentationSettings(), colorMode: 'reference' };
-        await initializeGpuPresentation(sources, settings);
+        setColorMode('reference');
+        await initializeGpuPresentation(sources);
         assert(stats.devices===1 && stats.pipelines===6, 'eight SDR surfaces share one native/YUV program set');
         const before = nodes(); await refreshGpuColorMode();
         assert(stats.devices===1 && nodes().every((node,i)=>node===before[i]), 'unchanged restoration retains the device and canvases');
-        const output = settings.colorOutput; settings.colorOutput = {...output, hdrWhiteNits: 250}; await refreshGpuColorMode();
+        const output = getColorOutput(); setColorOutput({...output,hdrWhiteNits:250}); await refreshGpuColorMode();
         assert(stats.devices===2 && nodes().every(node=>!before.includes(node)), 'changed output rebuilds presentation');
         devices.at(-1).lose(); await until(()=>stats.devices===3 && nodes().length===8 && keepNativeGpuResource());
         devices.at(-1).lose(); await new Promise(r=>setTimeout(r,10));
@@ -2002,13 +1918,13 @@ try {
         await refreshGpuColorMode(); assert(stats.devices===4, 'an explicit refresh cannot reuse a lost device');
         disposeGpuPresentation();
         let gate = deferred(); blockNext=gate;
-        const startup = initializeGpuPresentation(sources, settings); await until(()=>stats.devices===5);
+        const startup = initializeGpuPresentation(sources); await until(()=>stats.devices===5);
         const joined = refreshGpuColorMode(); gate.resolve(); await Promise.all([startup,joined]);
         assert(stats.devices===5 && nodes().length===8, 'same-configuration restore joins the in-flight startup');
         disposeGpuPresentation(); gate=deferred(); blockNext=gate;
-        const stale = initializeGpuPresentation(sources, settings); await until(()=>stats.devices===6);
+        const stale = initializeGpuPresentation(sources); await until(()=>stats.devices===6);
         const staleCanvas=nodes()[0];
-        settings.colorOutput = {...output, hdrWhiteNits: 300}; await refreshGpuColorMode(); const current=nodes().filter(node=>node!==staleCanvas);
+        setColorOutput({...output,hdrWhiteNits:300}); await refreshGpuColorMode(); const current=nodes().filter(node=>node!==staleCanvas);
         gate.resolve(); await stale;
         assert(stats.devices===7 && nodes().length===8 && nodes().every((node,i)=>node===current[i]), 'late startup cannot overwrite a newer output configuration');
         const borrowed = makeDevice(); borrowed.fail=true;
@@ -2023,8 +1939,6 @@ try {
   await check('analysis overlay preserves dense small-block edges when scaled down', async page => {
     const entry = path.join(temporary, 'overlay-raster.ts');
     await writeFile(entry, `export {createAnalysisOverlay} from ${JSON.stringify(path.join(root, 'src/ui/analysis/picture-overlay/controller.ts'))};
-      export {readIntraFrame} from ${JSON.stringify(path.join(root, 'src/ui/analysis/picture-overlay/prediction-model.ts'))};
-      export {readInterFrame} from ${JSON.stringify(path.join(root, 'src/ui/analysis/picture-overlay/inter-prediction.ts'))};
       export {setPresentationGeometry,disposePresentation} from ${JSON.stringify(path.join(root, 'src/presentation/presenter.ts'))};`);
     const fixture = await buildFixture({ configFile:false, logLevel:'silent', build:{ write:false, minify:false,
       lib:{ entry, formats:['iife'], name:'OverlayRasterFixture' }, rolldownOptions:{output:{codeSplitting:false}} } });
@@ -2079,96 +1993,6 @@ try {
         overlay.setDisplay({fill:'none',boundaries:true,ctuGrid:false});
         rows.push({scale,dpr,blocks:blocks.length,metrics:canvas.analysisMetrics});
       }
-      const swatches = { intra: 'rgb(64,200,255)', inter: 'rgb(255,160,60)', skip: 'rgb(80,220,110)' };
-      blocks.forEach((block, i) => { block.mode = ['intra', 'inter', 'skip'][i % 3]; });
-      const canvas = stage.querySelector('.analysis-picture-overlay'), ctx = canvas.getContext('2d');
-      let paints = 0;
-      const paintOrder = [];
-      for (const method of ['fill', 'fillRect']) {
-        const paint = ctx[method].bind(ctx);
-        ctx[method] = (...args) => { paints++; paintOrder.push(method); return paint(...args); };
-      }
-      // The first 16x16 blocks align at 5/16 scale, the following 4x4 blocks
-      // do not. Also model roundoff from normalizing a 1920-wide picture.
-      const drift = Math.abs(1920 * (496 / 1920) - 496);
-      for (const [offset, scale] of [[0, 1], [.25, 1], [0, 5 / 16], [drift, 1], [0, 1100 / 1920]]) {
-        const left = 136 - 128 * scale + offset, top = 72 - 64 * scale + offset;
-        setPresentationGeometry(source, {
-          width: 272, height: 144, imageWidth: 256 * scale, imageHeight: 128 * scale, zoom: 1, offsetX: offset, offsetY: offset, dpr: 1,
-        });
-        paints = 0; paintOrder.length = 0;
-        overlay.setDisplay({ fill: 'modes', boundaries: false, labels: false });
-        const actual = ctx.getImageData(0, 0, 272, 144).data;
-        if (scale === 5 / 16 && paintOrder.slice(0, 4).join() !== 'fill,fill,fill,fillRect') {
-          throw Error('A fractional fill overtook queued aligned blocks: ' + paintOrder.slice(0, 4));
-        }
-        if (offset < .001 && scale === 1 && paints !== 3) throw Error('Expected one aligned paint per color, received ' + paints);
-        // Use the same canvas. GPU and software-backed contexts can round
-        // antialiased colors differently even with identical draw commands.
-        const expected = ctx;
-        expected.save();
-        expected.setTransform(1, 0, 0, 1, 0, 0);
-        expected.clearRect(0, 0, 272, 144);
-        expected.beginPath();
-        expected.rect(left, top, 256 * scale, 128 * scale);
-        expected.clip();
-        for (const block of blocks) {
-          expected.fillStyle = swatches[block.mode];
-          expected.fillRect(left + block.x * scale, top + block.y * scale, block.width * scale, block.height * scale);
-        }
-        expected.restore();
-        const oracle = expected.getImageData(0, 0, 272, 144).data;
-        const diff = oracle.findIndex((v, i) => actual[i] !== v);
-        if (diff !== -1) throw Error('Batched fills changed edge pixels ' + JSON.stringify({ diff, actual: actual[diff], expected: oracle[diff], offset, scale, paints }));
-        overlay.setDisplay({ fill: 'none', boundaries: true, labels: false });
-      }
-      // Predictions can subdivide a CU or cover only part of it. The oracle
-      // draws every base swatch, followed by the actual Y and PU partitions.
-      const yRegions = [], interRegions = [];
-      for (const block of blocks) {
-        for (let y = block.y; y < block.y + block.height; y += 4) for (let x = block.x; x < block.x + block.width; x += 4) {
-          if ((x === 8 || x === 12) && y === 12) continue;
-          (block.mode === 'intra' ? yRegions : interRegions).push({ x, y, width: 4, height: 4, mode: block.mode });
-        }
-      }
-      const predictions = {
-        plane: 'Y', intraDirections: true, interTools: true, mvL0: false, mvL1: false,
-        intraFrame: OverlayRasterFixture.readIntraFrame({ codec: 'hevc', width: 256, height: 128,
-          payload: Uint8Array.from(yRegions.flatMap(r => [r.x, 0, r.y, 0, 4, 4, 1, 0, 0, 1, 3, 0, 0, 0, 0, 0])).buffer }),
-        interFrame: OverlayRasterFixture.readInterFrame({ codec: 'hevc', width: 256, height: 128,
-          payload: Uint8Array.from(interRegions.flatMap(r => [
-            r.x, 0, r.y, 0, 4, 4, r.mode === 'skip' ? 3 : 0, 1, 0, 0, 0, 0, 255, 255, 255, 255,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 255, r.mode === 'skip' ? 0 : 255, 1, 255, 0, 0, 0,
-          ])).buffer }),
-      };
-      const detail = { intra: 'rgb(120,170,210)', inter: 'rgb(255,146,52)', skip: 'rgb(74,210,118)' };
-      for (const [offset, scale] of [[0, 1], [.25, 1], [0, 1100 / 1920]]) {
-        const left = 136 - 128 * scale + offset, top = 72 - 64 * scale + offset;
-        setPresentationGeometry(source, {
-          width: 272, height: 144, imageWidth: 256 * scale, imageHeight: 128 * scale, zoom: 1, offsetX: offset, offsetY: offset, dpr: 1,
-        });
-        paints = 0;
-        overlay.setDisplay({ fill: 'modes', boundaries: false, labels: false, predictions });
-        const actual = ctx.getImageData(0, 0, 272, 144).data;
-        if (offset === 0 && scale === 1 && paints !== 4) throw Error('Expected three prediction paints and one partial base, received ' + paints);
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, 272, 144);
-        ctx.beginPath();
-        ctx.rect(left, top, 256 * scale, 128 * scale);
-        ctx.clip();
-        for (const [regions, colors] of [[blocks, swatches], [yRegions, detail], [interRegions, detail]]) {
-          for (const r of regions) {
-            ctx.fillStyle = colors[r.mode];
-            ctx.fillRect(left + r.x * scale, top + r.y * scale, r.width * scale, r.height * scale);
-          }
-        }
-        ctx.restore();
-        const oracle = ctx.getImageData(0, 0, 272, 144).data;
-        const diff = oracle.findIndex((v, i) => actual[i] !== v);
-        if (diff !== -1) throw Error('Prediction fills changed pixels ' + JSON.stringify({ diff, actual: actual[diff], expected: oracle[diff], offset, scale }));
-        overlay.setDisplay({ fill: 'none', boundaries: true, labels: false });
-      }
       overlay.dispose();setPresentationGeometry(source,null);disposePresentation();stage.remove();
       return rows;
     });
@@ -2195,13 +2019,7 @@ try {
     const script=[fixture].flat().flatMap(output=>output.output).find(output=>output.type==='chunk').code;
     await page.route('**/recovery-fixture',route=>route.fulfill({contentType:'text/html',body:
       `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">${sheets.map(href=>`<link rel="stylesheet" href="${href}">`).join('')}</head><body>${markup}</body></html>`}));
-    await page.goto(`${base}/recovery-fixture`);
-    // The simplified harness mounts controls directly. Include the styles
-    // Vite split out of those modules before measuring the retry caption.
-    for (const asset of [fixture].flat().flatMap(output => output.output)) {
-      if (asset.type === 'asset' && asset.fileName.endsWith('.css')) await page.addStyleTag({ content: String(asset.source) });
-    }
-    await page.addScriptTag({content:script});
+    await page.goto(`${base}/recovery-fixture`); await page.addScriptTag({content:script});
     await page.evaluate(async()=>{
       const {ReviewSession,BitstreamAnalysisService,AnalysisFailure,installBitstreamControls,installAnalysisPanel,rgbaDescription,packLegacy,summaryOf}=RecoveryFixture;
       const manifest=await fetch(new URL('/vendor/voidplayer-analysis/manifest.json',location.href)).then(r=>r.json()),buildId=manifest.buildId??manifest.revision;
@@ -2340,8 +2158,7 @@ try {
     const navigating = page.waitForRequest(request => new URL(request.url()).pathname === '/api/library/browse');
     await page.locator('#library-location').fill(`library:${entry.rootId}/review/shots`);
     await page.locator('#library-location').press('Enter');
-    await navigating;
-    await page.waitForFunction(() => document.querySelector('#source-list')?.getAttribute('aria-busy') === 'true');
+    await navigating; await page.waitForTimeout(150);
     assert.equal(await page.evaluate(() => window.previousSourceNodes.every((node,index) => document.querySelector('#source-list').children[index] === node)), true, 'navigation retains the old DOM until the new page publishes');
     assert.equal(await page.locator('#source-list').getAttribute('aria-busy'), 'true');
     releaseNavigation();
@@ -2421,7 +2238,7 @@ try {
     const bounds = await row.boundingBox();
     const contact = {pointerId:41,pointerType:'touch',isPrimary:true,button:0,clientX:bounds.x+12,clientY:bounds.y+12};
     await row.dispatchEvent('pointerdown', contact);
-    await page.waitForFunction(() => document.querySelector('#library-file-menu').matches(':popover-open'));
+    await page.waitForTimeout(550);
     assert.equal(await menu.evaluate(el => el.matches(':popover-open')), true, 'long press opens the file menu');
     await row.dispatchEvent('pointerup', contact);
     assert.equal(await row.evaluate(el => el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}))), false, 'release click is consumed');
@@ -2434,7 +2251,7 @@ try {
     await row.dispatchEvent('pointerup', contact);
     const pathPart = page.locator('#library-pathbar [aria-current]');
     await pathPart.dispatchEvent('pointerdown', {...contact,pointerId:42});
-    await page.waitForFunction(() => document.querySelector('#library-path-menu').matches(':popover-open'));
+    await page.waitForTimeout(550);
     assert.equal(await page.locator('#library-path-menu').evaluate(el => el.matches(':popover-open')), true, 'path buttons support long press too');
     await pathPart.dispatchEvent('pointerup', {...contact,pointerId:42});
     await pathPart.evaluate(el => el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1})));
@@ -2548,11 +2365,7 @@ try {
       window.activityStartedAt = Date.now() - 15000;
       window.publishActivity = load => { window.activityState.mediaLoad = load; listener(); };
       window.activityLife = new AbortController();
-      SourceActivityFixture.installSourceActivity({
-        getViewState: () => window.activityState,
-        subscribe: cb => { listener = cb; return () => {}; },
-        cancelLoad: () => window.publishActivity({ ...window.activityState.mediaLoad, state: 'cancelled', finishedAt: Date.now() }),
-      }, window.activityLife.signal);
+      SourceActivityFixture.installSourceActivity({ getState: () => window.activityState, subscribe: cb => { listener = cb; return () => {}; }, cancelLoad: () => window.publishActivity({ ...window.activityState.mediaLoad, state: 'cancelled', finishedAt: Date.now() }) }, window.activityLife.signal);
     });
     const toggle = page.locator('#source-activity-toggle'), tabs = page.locator('#source-activity-tracks');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
@@ -2718,7 +2531,6 @@ try {
     await page.setViewportSize({width:320, height:786});
     await page.locator('#toggle-analysis-overlay').click();
     const badges = page.locator('#bitstream-tracks > button');
-    await badges.first().waitFor({ state: 'visible' });
     assert.equal(await badges.count(), 8);
     await badges.last().focus();
     const tops = await badges.evaluateAll(items => items.map(el => el.getBoundingClientRect().top));

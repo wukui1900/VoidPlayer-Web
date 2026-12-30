@@ -1,5 +1,4 @@
-import { startupDecode } from './decode-preferences.ts';
-import type { DecodeConfiguration } from '../media/policy/color-mode.ts';
+import { captureDecodeConfiguration, type DecodeConfiguration } from '../media/policy/color-mode.ts';
 import type { FsFileHandle } from '../services/file-handles.ts';
 import type { FileLaunchOpener, prepareFirstFile } from './prepare-file.ts';
 
@@ -39,7 +38,7 @@ function createFileLaunch(queue: FileLaunchQueue) {
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   const buffered: Request[] = [];
-  const initial = startupDecode;
+  const initial = captureDecodeConfiguration();
   let receivedFiles = false;
   let receive: ((request: Request) => void) | undefined;
   queue.setConsumer(({ files }) => {

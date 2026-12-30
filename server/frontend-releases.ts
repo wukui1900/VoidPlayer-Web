@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, link, lstat, realpath, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StaticAssets } from './static-assets.ts';
-import { exclusiveFileLock } from './sqlite.ts';
 
 const catalogName = 'frontend-release.json';
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -153,25 +152,16 @@ async function installSnapshot(source: string, store: string, catalog: Catalog, 
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
-/** Only a publication lock holder can know these private staging paths are abandoned. */
-async function recoverPublication(store: string) {
-  for (const entry of await readdir(store, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) continue;
-    const stage = entry.isDirectory() && /^\.stage-[a-zA-Z0-9]{6}$/.test(entry.name);
-    const pointer = entry.isFile() && entry.name.startsWith('.current-') && idPattern.test(entry.name.slice('.current-'.length));
-    if (stage || pointer) await rm(path.join(store, entry.name), { recursive: stage, force: true });
-  }
-}
-
 /** Atomic current pointer; keep the newest three plus releases retired less than seven days ago. */
 export async function publishFrontend(source: string, store: string, mode: 'activate' | 'bundle' | 'retain' = 'activate') {
   const catalog = await candidateCatalog(source);
   await mkdir(store, { recursive: true });
-  const lock = path.join(store, '.publishing.sqlite');
-  const unlock = exclusiveFileLock(lock, cause =>
-    Object.assign(new Error('Frontend publication already in progress: ' + lock, { cause }), { code: 'EEXIST' }));
+  const lock = path.join(store, '.publishing');
+  await mkdir(lock).catch(error => {
+    if (error.code === 'EEXIST') throw Object.assign(new Error('Frontend publication already in progress: ' + lock), { code: error.code });
+    throw error;
+  });
   try {
-    await recoverPublication(store);
     const index = await readIndex(store);
     const bundled = mode === 'bundle';
     if (mode === 'retain' && !index.releases.length) throw new Error('Publish the active frontend before retaining a historical build');
@@ -192,15 +182,14 @@ export async function publishFrontend(source: string, store: string, mode: 'acti
     const bundledId = bundled ? catalog.buildId : index.bundled;
     const releases = ordered.filter((r, i) => i < 3 || r.buildId === bundledId || now - (r.retiredAt ?? r.publishedAt) < 7 * 86400000);
     const temporary = path.join(store, '.current-' + randomUUID());
-    await writeFile(temporary, JSON.stringify({ releases, bundled: bundledId }) + '\n', { flag: 'wx' });
-    try { await rename(temporary, path.join(store, 'current.json')); }
-    catch (error) { await rm(temporary, { force: true }).catch(() => {}); throw error; }
+    await writeFile(temporary, JSON.stringify({ releases, bundled: bundledId }) + '\n');
+    await rename(temporary, path.join(store, 'current.json'));
     for (const entry of ordered.filter(r => !releases.includes(r))) {
       await rm(path.join(store, entry.buildId), { recursive: true, force: true }).catch(error =>
         console.warn('Published frontend; could not remove retired directory:', entry.buildId, error.message));
     }
     return catalog.buildId;
-  } finally { unlock(); }
+  } finally { await rm(lock, { recursive: true }); }
 }
 
 export async function prepareBundledFrontend(source: string, store: string) {
@@ -214,6 +203,10 @@ export async function prepareBundledFrontend(source: string, store: string) {
     return previous;
   }
   try {
+    if (previous && index.bundled) {
+      const candidate = await candidateCatalog(source);
+      if (candidate.buildId === index.bundled) return index.bundled;
+    }
     return await publishFrontend(source, store, 'bundle');
   } catch (error) {
     if (!previous) throw error;

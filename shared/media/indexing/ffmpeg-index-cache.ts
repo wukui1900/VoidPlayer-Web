@@ -1,4 +1,3 @@
-import { decodeBase64, encodeBase64, isBase64 } from '../../utils/base64.ts';
 import { validFfmpegRecovery } from './index-integrity.ts';
 import type { FfmpegIndexRecovery } from './index-integrity.ts';
 export const FFMPEG_INDEX_SCHEMA = 3;
@@ -7,38 +6,6 @@ export const FFMPEG_INDEX_RECORD_BYTES = 48;
 export const FFMPEG_INDEX_RECORD_LIMIT = 2_000_000;
 // Base64 for two million 48-byte records is about 128 MiB.
 export const FFMPEG_INDEX_BYTES = 160 * 1024 * 1024;
-
-// Presentation order can differ from packet order. Allocate only the touched
-// 8192-packet pages, including when validating a small batch near the tail.
-const PAGE_SHIFT = 13, PAGE_BYTES = 1 << (PAGE_SHIFT - 3);
-export class FfmpegOrdinals {
-  private pages: Uint8Array[] = [];
-  private highest = -1;
-  private count = 0;
-  get size() { return this.count; }
-  // Every admitted value is unique and nonnegative, so the range is complete
-  // exactly when it has as many members as the interval [0, highest].
-  get contiguous() { return this.highest + 1 === this.count; }
-  has(value: number) {
-    return ((this.pages[value >>> PAGE_SHIFT]?.[(value >>> 3) & (PAGE_BYTES - 1)] ?? 0) & (1 << (value & 7))) !== 0;
-  }
-  add(value: number) {
-    if (!Number.isInteger(value) || value < 0 || value >= FFMPEG_INDEX_RECORD_LIMIT) return false;
-    const index = value >>> PAGE_SHIFT;
-    const page = this.pages[index] ??= new Uint8Array(Math.min(PAGE_BYTES, Math.ceil(FFMPEG_INDEX_RECORD_LIMIT / 8) - index * PAGE_BYTES));
-    const byte = (value >>> 3) & (PAGE_BYTES - 1), mask = 1 << (value & 7);
-    if (page[byte] & mask) return false;
-    page[byte] |= mask;
-    this.highest = Math.max(this.highest, value);
-    this.count++;
-    return true;
-  }
-  clear() {
-    this.pages.length = 0;
-    this.highest = -1;
-    this.count = 0;
-  }
-}
 
 export interface FfmpegIndexDocument extends FfmpegIndexRecovery {
   analysisConfiguration?: {framing: 'annexb'; source: 'in-band-nal'; data: string};
@@ -78,6 +45,18 @@ export interface ParsedFfmpegIndex {
   records: Uint8Array;
 }
 
+export function encodeBase64(bytes: Uint8Array): string {
+  let encoded = '';
+  const chunkSize = 0x6000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
+    let binary = '';
+    for (let i = 0; i < chunk.length; i++) binary += String.fromCharCode(chunk[i]);
+    encoded += btoa(binary);
+  }
+  return encoded;
+}
+
 export function serializeFfmpegIndex(metadata: FfmpegIndexMetadata, records: Uint8Array): FfmpegIndexDocument {
   if (records.byteLength === 0 || records.byteLength % FFMPEG_INDEX_RECORD_BYTES !== 0) throw new Error('FFmpeg 索引记录长度无效。');
   const count = records.byteLength / FFMPEG_INDEX_RECORD_BYTES;
@@ -104,19 +83,23 @@ export function parseFfmpegIndex(value: unknown, size: number, expected?: Partia
     || doc.recordBytes !== FFMPEG_INDEX_RECORD_BYTES
     || !Number.isSafeInteger(doc.count) || doc.count <= 0 || doc.count > FFMPEG_INDEX_RECORD_LIMIT
     || typeof doc.records !== 'string' || doc.records.length > FFMPEG_INDEX_BYTES
-    || doc.records.length !== doc.count * FFMPEG_INDEX_RECORD_BYTES / 3 * 4) return null;
+    || doc.records.length % 4 !== 0
+    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(doc.records)) return null;
   const config=doc.analysisConfiguration;
   if(config && (config.framing!=='annexb' || config.source!=='in-band-nal' || typeof config.data!=='string' || config.data.length<4 || config.data.length>10936 ||
-    !isBase64(config.data))) return null;
+    config.data.length%4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(config.data)))return null;
   for (const key of ['codec', 'timeBaseNum', 'timeBaseDen', 'width', 'height', 'streamIndex', 'indexerBuild'] as const) {
     if (expected?.[key] !== undefined && expected[key] !== doc[key]) return null;
   }
-  const records = decodeBase64(doc.records, doc.count * FFMPEG_INDEX_RECORD_BYTES);
-  if (!records) return null;
+  let binary: string;
+  try { binary = atob(doc.records); } catch { return null; }
+  const records = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) records[i] = binary.charCodeAt(i);
+  if (records.byteLength !== doc.count * FFMPEG_INDEX_RECORD_BYTES || records.byteLength > FFMPEG_INDEX_BYTES) return null;
   const view = new DataView(records.buffer, records.byteOffset, records.byteLength);
   let previous: bigint | undefined;
   let unknownPts = false;
-  const ordinals = new FfmpegOrdinals();
+  const ordinals = new Set<bigint>();
   const noTimestamp = -9223372036854775808n;
   for (let i = 0; i < doc.count; i++) {
     const offset = i * FFMPEG_INDEX_RECORD_BYTES;
@@ -125,13 +108,15 @@ export function parseFfmpegIndex(value: unknown, size: number, expected?: Partia
     const pos = view.getBigInt64(offset + 24, true);
     const packetSize = view.getInt32(offset + 32, true);
     const flags = view.getUint32(offset + 36, true);
+    const ordinal = view.getBigUint64(offset + 40, true);
     if (doc.indexIntegrity === 'prefix' && (pts === noTimestamp || dts === noTimestamp || dts > BigInt(doc.indexEndDts!))) return null;
     const key = (flags & 1) !== 0;
     const seekAnchor = (flags & 2) !== 0;
     if (packetSize < 0 || pos < -1n || (flags & ~3) !== 0
-      || view.getUint32(offset + 44, true) !== 0 || !ordinals.add(view.getUint32(offset + 40, true))
+      || ordinal >= BigInt(FFMPEG_INDEX_RECORD_LIMIT) || ordinals.has(ordinal)
       || (seekAnchor && (!key || pos < 0n || pts === noTimestamp || dts === noTimestamp))
       || (pts !== noTimestamp && (unknownPts || (previous !== undefined && pts < previous)))) return null;
+    ordinals.add(ordinal);
     if (pts === noTimestamp) unknownPts = true; else previous = pts;
   }
   return { document: doc, records };
@@ -151,11 +136,10 @@ export function ffmpegTicksToUs(ticks: bigint, num: number, den: number): number
 }
 /** The frontier ignores untimed records at the tail of the shared packet index. */
 export function lastFfmpegPts(records: Uint8Array, previous: bigint = FFMPEG_NO_TIMESTAMP): bigint {
-  if (records.byteLength % FFMPEG_INDEX_RECORD_BYTES) throw new Error('FFmpeg 索引记录长度无效。');
   const view = new DataView(records.buffer, records.byteOffset, records.byteLength);
-  for (let offset = records.byteLength - FFMPEG_INDEX_RECORD_BYTES; offset >= 0; offset -= FFMPEG_INDEX_RECORD_BYTES) {
+  for (let offset = 0; offset < records.byteLength; offset += FFMPEG_INDEX_RECORD_BYTES) {
     const pts = view.getBigInt64(offset, true);
-    if (pts !== FFMPEG_NO_TIMESTAMP) return pts;
+    if (pts !== FFMPEG_NO_TIMESTAMP) previous = pts;
   }
   return previous;
 }

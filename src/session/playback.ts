@@ -23,10 +23,6 @@ export class FrameQueue {
   private get effectiveBudgetBytes() { return Math.max(this.budgetBytes, Math.min(this.minimumFrames, this.capacity) * this.largestFrameBytes); }
   readonly done: Promise<void>;
   private gen: AsyncGenerator<DecodedFrame>;
-  private returning?: Promise<void>;
-  private closeInput() {
-    return this.returning ??= this.gen.return(undefined).then(() => {}, () => {});
-  }
   private nextStartedMs: number | null = null;
   get producing() { return this.nextStartedMs !== null; }
   readonly capacity: number;
@@ -54,14 +50,7 @@ export class FrameQueue {
         if (this.resources && !release) continue;
         let next: IteratorResult<DecodedFrame>;
         this.nextStartedMs = performance.now();
-        try {
-          next = await this.gen.next();
-          if (!next.done && this.resources) {
-            const frame = next.value;
-            try { next = { done: false, value: this.resources.own(frame) }; }
-            catch (error) { frame.close(); throw error; }
-          }
-        }
+        try { next = await this.gen.next(); if (!next.done) this.resources?.own(next.value); }
         finally { this.nextStartedMs = null; release?.(); }
         if (next.done) { this.ended = true; break; }
         if (this.stopped) { next.value.close(); break; }
@@ -73,7 +62,7 @@ export class FrameQueue {
         this.frameChanged?.();
       }
     } catch (error) { if (!this.stopped) this.error = error; }
-    finally { this.frameChanged?.(); this.unsubscribe?.(); await this.closeInput(); }
+    finally { this.frameChanged?.(); this.unsubscribe?.(); await this.gen.return(undefined).catch(() => {}); }
   }
   /** A paused consumer may require up to two frames for exact multi-track
    * stepping. Count them as essential just as the previous frame probe did. */
@@ -117,11 +106,7 @@ export class FrameQueue {
   suspend() { this.suspended = true; }
   resume() { this.suspended = false; this.wake?.(); this.wake = undefined; }
   stop() {
-    if (this.stopped) return;
     this.stopped = true;
-    // A native-plane reader can cancel its pending next() on return(). A
-    // standard iterator may finish later, so produce() still owns late frames.
-    void this.closeInput();
     this.frameChanged?.();
     this.wake?.(); this.wake = undefined;
     for (const frame of this.frames.splice(0)) frame.close();
@@ -151,7 +136,7 @@ export class PlaybackMeasurements {
   constructor(sourceGenerations: Partial<Record<Slot, number>> = {}) {
     this.sourceGenerations = { ...sourceGenerations };
   }
-  buffer(slot: string, queue: FrameQueue) { this.buffers[slot] = Object.freeze(queue.snapshot()); }
+  buffer(slot: string, queue: FrameQueue) { this.buffers[slot] = queue.snapshot(); }
   holdBeforeStart(slot:string, now:number) { this.heldUntil.set(slot,now); }
   draw(slot: string, now: number, dropped: number) {
     this.firstPresentationMs ??= now - this.startedMs;

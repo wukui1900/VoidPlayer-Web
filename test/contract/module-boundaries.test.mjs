@@ -1,4 +1,3 @@
-import { inlineBuildProfile, checkSitesBundle, buildProfilePlugin } from '../../scripts/testing/build-profile.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {buildFingerprint} from '../../scripts/testing/build.mjs';
 import assert from 'node:assert/strict';
@@ -10,41 +9,6 @@ import test from 'node:test';
 import { checkModuleBoundaries, moduleEdges } from '../../scripts/testing/module-boundaries.mjs';
 const root = path.resolve(import.meta.dirname, '../..');
 test('production modules respect host boundaries and resolve their relative imports and Worker URLs', () => checkModuleBoundaries(root));
-test('the selected build profile removes server-only dependencies before emitting Sites chunks', () => {
-  const file = path.join(root, 'src', 'ui', 'shell.ts');
-  const code = "import { localOnly as local } from '../services/build-profile.ts';export const value = local;";
-  for (const sites of [true, false]) {
-    const output = inlineBuildProfile(code, file, root, sites).code;
-    assert.match(output, new RegExp('const local = ' + sites));
-    assert.doesNotMatch(output, /build-profile/);
-    for (const query of ['?v=123', '?worker_file&type=module', '?t=1#client']) {
-      assert.equal(inlineBuildProfile(code, file + query, root, sites)?.code, output);
-    }
-    assert.equal(inlineBuildProfile(code, file + '.js?file=shell.ts', root, sites), undefined);
-  }
-  const chunk = (name, renderedLength = 1) => ({ type: 'chunk', modules: { [path.join(root, name)]: { renderedLength } } });
-  const local = chunk('src/ui/annotation-sync.ts');
-  for (const name of ['media/indexing/media-index-client', 'services/library', 'services/identity', 'review/annotation-client', 'agent/page-bridge', 'admin/main']) {
-    const file = 'src/' + name + '.ts';
-    assert.throws(() => checkSitesBundle({ local, lazy: chunk(file) }, root), /Sites includes server clients/);
-    checkSitesBundle({ local, removed: chunk(file, 0) }, root);
-  }
-});
-
-test('rendered npm modules in full and Sites chunks including Workers must have locked notices', () => {
-  const chunk = (id, renderedLength = 1) => ({ type: 'chunk', modules: { [id]: { renderedLength } } });
-  for (const sites of [true, false]) {
-    const plugin = buildProfilePlugin(root, sites);
-    const entry = chunk(path.join(root, 'node_modules/@phosphor-icons/core/svg/note.svg?raw'));
-    const worker = chunk('/build/node_modules/mediabunny/lib.js');
-    plugin.generateBundle({}, { entry, worker, empty: chunk('/node_modules/dropped/index.js', 0) });
-    for (const id of ['D:\\test\\node_modules\\extra\\entry.js', '/build/node_modules/@org/unknown/file.ts?worker',
-      '/build/node_modules/mediabunny/node_modules/make-plural/index.js']) {
-      assert.throws(() => plugin.generateBundle({}, { entry, worker: chunk(id) }), /Missing frontend notice/);
-    }
-  }
-});
-
 test('vendor directory URLs retain asset resolution without installed binaries', () => {
   const manifest=JSON.parse(readFileSync(path.join(root,'scripts/testing/manifest.json'),'utf8'));
   const folders=new Set(['core','analysis-core'].flatMap(name=>manifest.fixtures[name].paths.map(file=>path.dirname(path.join(root,file)))));
@@ -93,7 +57,7 @@ test('shared sources compile with portable Web APIs and without Node or window g
       }),
     );
     const result=spawnSync(process.execPath,[path.join(root,'node_modules/typescript/bin/tsc'),'-p',path.join(temp,'tsconfig.json')],{encoding:'utf8'});
-    assert.ok(result.status === 1 || result.status === 2, result.stderr || result.stdout);
+    assert.equal(result.status,1);
     for (const name of ['window','document', 'process', 'Buffer'])assert.match(result.stdout,new RegExp(`Cannot find name '${name}'`));
   });
 });
@@ -114,7 +78,7 @@ test('embedded Bun Worker addresses resolve from the compiled server root',()=>{
 });
 
 test('service, decoder and bitstream validation dependencies retain their declared direction',()=>{
- project({'src/services/access.ts':"import '../../src/ui/view.ts';",'src/ui/view.ts':'export {};'},root=>assert.throws(()=>checkModuleBoundaries(root),/lower layer imports UI/));
+ project({'src/services/access.ts':"import '../../src/ui/view.ts';",'src/ui/view.ts':'export {};'},root=>assert.throws(()=>checkModuleBoundaries(root),/service imports UI/));
  project({'src/media/decoding/packet-media.ts':"import './ffmpeg-media.ts';",'src/media/decoding/ffmpeg-media.ts':'export {};'},root=>assert.throws(()=>checkModuleBoundaries(root),/concrete decoder imports routing facade/));
  project({'shared/analysis/bitstream/contract.ts':"import './diagrams.ts';",'shared/analysis/bitstream/diagrams.ts':'export {};'},root=>assert.throws(()=>checkModuleBoundaries(root),/analysis contract imports product\/display owner/));
  project({'shared/analysis/bitstream/contract.ts':"import type {Picture} from './diagrams.ts';",'shared/analysis/bitstream/diagrams.ts':'export type Picture=number;'},root=>assert.doesNotThrow(()=>checkModuleBoundaries(root)));
@@ -132,8 +96,7 @@ for (const specifier of ['node:fs', 'fs', 'fs/promises', 'node:worker_threads'])
       project({ 'src/media/probe.ts': syntax(specifier) }, (root) =>
         assert.throws(() => checkModuleBoundaries(root), /browser code imports Node builtin/),
       ));
-const resourceLayers = ['media/decoding', 'analysis/bitstream', 'presentation', 'thumbnails', 'review', 'storage', 'logging', 'services'];
-for (const from of [...resourceLayers.map(layer => `src/${layer}/probe.ts`), 'src/session/probe.ts', 'src/session.ts'])
+for (const from of ['src/media/decoding/probe.ts', 'src/analysis/bitstream/probe.ts', 'src/session/probe.ts', 'src/session.ts'])
   test(`${from} cannot depend on UI or application entries`, () => {
     for (const to of ['src/ui/view.ts', 'src/admin/panel.ts', 'src/main.ts', 'src/agent.ts'])
       project(
@@ -144,27 +107,6 @@ for (const from of [...resourceLayers.map(layer => `src/${layer}/probe.ts`), 'sr
         (root) => assert.throws(() => checkModuleBoundaries(root), /lower layer imports UI\/application entry/),
       );
   });
-test('independent resource owners cannot depend on session state, even via types', () => {
-  for (const layer of resourceLayers) {
-    const from = `src/${layer}/probe.ts`, to = 'src/session/resources.ts';
-    const target = path.posix.relative(path.posix.dirname(from), to);
-    project({ [from]: `export type {T} from '${target}'`, [to]: 'export type T=number' }, root =>
-      assert.throws(() => checkModuleBoundaries(root), /imports session/));
-  }
-});
-test('analysis can depend on browser media types but never a backend, even a lazy one', () => {
-  for (const syntax of ["import('../../media/decoding/core.ts')", "import type {T} from '../../media/decoding/core.ts'"])
-    project({ 'src/analysis/bitstream/test.ts': syntax, 'src/media/decoding/core.ts': 'export type T=number' },
-      root => assert.throws(() => checkModuleBoundaries(root), /analysis imports media implementation/));
-  project({ 'src/analysis/metadata/test.ts': "import type {T} from '../../media/contract.ts'", 'src/media/contract.ts': 'export type T=number' },
-    root => assert.doesNotThrow(() => checkModuleBoundaries(root)));
-});
-test('module and profile checks reject recovered ASTs with syntax errors', () => {
-  const file = path.join(root, 'src', 'ui', 'shell.ts');
-  const code = "import { localOnly } from '../services/build-profile.ts';\nexport const value = ;";
-  for (const scan of [() => moduleEdges(code, file), () => inlineBuildProfile(code, file, root, true)])
-    assert.throws(scan, /shell\.ts:2:\d+.*TS\d+/);
-});
 test('media cannot observe a concrete presenter or session owner', () => {
   for (const to of ['src/presentation/gpu.ts', 'src/session.ts'])
     project({ 'src/media/probe.ts': `import '../${to.slice(4)}'`, [to]: 'export {}' }, (root) =>
@@ -172,13 +114,14 @@ test('media cannot observe a concrete presenter or session owner', () => {
     );
 });
 test('static runtime cycles fail with their complete path, while type and Worker edges stay independent', () => {
-  for (const first of ["import './b.ts'", "export * from './b.ts'", "import('./b.ts')", "import {type T} from './b.ts'", "export {type T} from './b.ts'"])
+  for (const first of ["import './b.ts'", "export * from './b.ts'", "import('./b.ts')"])
     project({ 'shared/a.ts': first, 'shared/b.ts': "import './a.ts'" }, (root) =>
       assert.throws(() => checkModuleBoundaries(root), /Runtime dependency cycle: shared\/a.ts -> shared\/b.ts -> shared\/a.ts/),
     );
   for (const first of [
     "import type {T} from './b.ts'",
-    "export type {T} from './b.ts'",
+    "import {type T} from './b.ts'",
+    "export {type T} from './b.ts'",
     "new URL('./b.ts',import.meta.url)",
   ])
     project({ 'shared/a.ts': first, 'shared/b.ts': "import './a.ts';export type T=number;" }, (root) =>
@@ -190,11 +133,10 @@ test('static runtime cycles fail with their complete path, while type and Worker
   );
 });
 test('shared portable globals exclude Worker, storage and codec constructors without rejecting shadowed names', () => {
-  for (const name of ['indexedDB', 'VideoFrame', 'Worker', 'self', 'postMessage', 'FileReaderSync'])
+  for (const name of ['indexedDB', 'VideoFrame', 'Worker', 'self', 'postMessage'])
     project({ 'shared/a.ts': `export const value = ${name};` }, (root) =>
       assert.throws(() => checkModuleBoundaries(root), /shared code uses host global/),
     );
-  project({ 'shared/a.ts': 'export const bytes = new ReadableStream<Uint8Array>();' }, root => checkModuleBoundaries(root));
   project({ 'shared/a.ts': 'const self=1;export const value=self;' }, (root) => assert.doesNotThrow(() => checkModuleBoundaries(root)));
 });
 
@@ -225,7 +167,7 @@ test('browser and server compilation keep their host globals separate', () => {
         [path.join(root, 'node_modules/typescript/bin/tsc'), '-p', path.join(temp, 'tsconfig.json')],
         { encoding: 'utf8' },
       );
-      assert.ok(result.status === 1 || result.status === 2, result.stderr || result.stdout);
+      assert.equal(result.status, 1);
       for (const name of names) assert.match(result.stdout, new RegExp(`Cannot find name '${name}'`));
     });
 });

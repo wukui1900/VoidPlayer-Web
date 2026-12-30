@@ -1,13 +1,13 @@
-import { captureColorOutput } from '../../shared/color/color-output.ts';
+import { getColorOutput } from '../../shared/color/color-output.ts';
 import { log } from '../logging/log.ts';
-import { defaultPresentationSettings, type PresentationSettings } from './presentation-channel.ts';
+import { getColorMode } from '../media/policy/color-mode.ts';
+import { getPresentationChannel } from './presentation-channel.ts';
 import { detectGpuProfile } from './webgpu-calibration.ts';
 import { createExternalSurface } from './webgpu-color-surface.mjs';
 import type { GpuSurface } from './webgpu-color-surface.mjs';
 import type { DecodedFrame } from '../media/contract.ts';
 import type { PresentationGeometry } from './presentation-surface.ts';
-import { snapshotDescription } from './retained-frame.ts';
-import { presentationColor, sameColorPolicy, isHdrTransfer } from './presentation-color.ts';
+import { presentationColor, isHdrTransfer } from './presentation-color.ts';
 import { validateDescription } from '../../shared/media/frame-description.ts';
 import { GpuPresentationGuard } from './gpu-presentation-guard.ts';
 import { hdrDisplayAvailable } from './display-capabilities.ts';
@@ -19,16 +19,6 @@ export function requestedGpuMode() {
   const mode=typeof location==='undefined'?null:new URLSearchParams(location.search).get('colorPipeline');
   return mode==='webgpu-apple709'?'hybrid':mode==='webgpu-cv-full-range'?'webkit-planes':null;
 }
-// One document presenter. A refresh captures the session's display policy once
-// for the whole batch. Channel selection stays live for geometry-only redraws.
-let settings = defaultPresentationSettings();
-function surfaceSettings(source: PresentationSettings): PresentationSettings {
-  return {
-    colorMode: source.colorMode,
-    colorOutput: captureColorOutput(source.colorOutput),
-    get channel() { return source.channel; },
-  };
-}
 let active=false;
 let unified=false;
 let experimentalProfile=false;
@@ -36,7 +26,7 @@ let experimentalProfile=false;
 // resource's own planes before queuing, using the same shader as software YUV.
 // External textures are browser-managed and are not a reference for this mode.
 export const keepNativeGpuResource=()=>active&&!unified;
-const entries=new Map<HTMLCanvasElement,{canvas:HTMLCanvasElement;surface:GpuSurface;settings:PresentationSettings;geometry:PresentationGeometry|null;disabled:boolean}>();
+const entries=new Map<HTMLCanvasElement,{canvas:HTMLCanvasElement;surface:GpuSurface;geometry:PresentationGeometry|null;disabled:boolean}>();
 export function overlayDevice(source: HTMLCanvasElement) {
   const entry = entries.get(source);
   if (!entry || entry.disabled || !entry.surface.available) return;
@@ -56,7 +46,7 @@ let configuredKey = '';
 let initializing: { key: string; token: number; promise: Promise<void> } | undefined;
 function configurationKey() {
   const pipeline = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('colorPipeline');
-  return JSON.stringify([settings.colorMode, settings.colorOutput, pipeline, hdrDisplayAvailable()]);
+  return JSON.stringify([getColorMode(), getColorOutput(), pipeline, hdrDisplayAvailable()]);
 }
 export function observeGpuRecovery(listener: (sources: HTMLCanvasElement[], change: GpuChange) => void) {
   listeners.add(listener);
@@ -100,12 +90,12 @@ function disposeCommittedLocked(){
   for(const [source,entry] of [...entries].reverse()){try{entry.surface.dispose();}catch{}try{entry.canvas.remove();}catch{}try{source.classList.add('frame-source');}catch{}}
   entries.clear();
 }
-async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:string,batch:PresentationSettings,geometryBySource?:Map<HTMLCanvasElement,PresentationGeometry|null>){
+async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:string,geometryBySource?:Map<HTMLCanvasElement,PresentationGeometry|null>){
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('colorPipeline') === 'legacy') {
     throw new Error('已移除 legacy 视频呈现，请移除 colorPipeline=legacy 参数。');
   }
   const commonPlanes=typeof location!=='undefined'&&new URLSearchParams(location.search).get('colorPipeline')==='unified';
-  const policy = batch.colorMode;
+  const policy=getColorMode();
   // detectGpuProfile 本身是异步探测：旧 token 在等待期间被刷新取代后直接返回，
   // 不继续创建 surface，避免旧 profile 资源晚到。
   const requested=policy==='reference'?null:policy==='browser'?await detectGpuProfile():commonPlanes?null:requestedGpuMode();
@@ -119,13 +109,11 @@ async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:str
       if(!gpuGuard.isCurrent(token)){cleanupPending();return;}
       const canvas=document.createElement('canvas');canvas.className='frame-presentation';canvas.hidden=true;
       canvas.setAttribute('role', 'img');
-      // The shell localizes the source in place. Keep that association after a language change.
-      if (source.id) canvas.setAttribute('aria-labelledby', source.id);
-      else if (source.ariaLabel) canvas.setAttribute('aria-label', source.ariaLabel);
+      canvas.setAttribute('aria-label', source.getAttribute('aria-label') ?? '当前视频画面');
       source.classList.add('frame-source');
       source.closest('.frame-stage')!.prepend(canvas);
       try{
-        const surface=await createExternalSurface(canvas, device, mode, batch);
+        const surface=await createExternalSurface(canvas,device,mode);
         if (!surface.available) { surface.dispose(); throw new Error('WebGPU device lost during initialization'); }
         if(!gpuGuard.isCurrent(token)){try{surface.dispose();}catch{}try{canvas.remove();}catch{}cleanupPending();return;}
         device=surface.device;pending.set(source,{canvas,surface});
@@ -136,7 +124,7 @@ async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:str
     for(const [source,{canvas,surface}] of pending){
       const old=entries.get(source);
       if(old){try{old.surface.dispose();}catch{}try{old.canvas.remove();}catch{}}
-      entries.set(source,{canvas,surface,settings:batch,geometry:geometryBySource?.get(source)??null,disabled:false});
+      entries.set(source,{canvas,surface,geometry:geometryBySource?.get(source)??null,disabled:false});
     }
     pending.clear();
     active=true;
@@ -158,7 +146,7 @@ async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:str
       void entry.surface.lost.then(info => deviceLost(token, entry.surface.device, info))
         .catch(error => log.warn('media', 'WebGPU 恢复失败。', { reason: String(error) }));
     }
-    log.info('media','WebGPU 色彩路径已启用。',{profile:mode,selection:commonPlanes?'explicit-common-planes':requested?'explicit-experiment':'resource-contract',nativeContract:'browser-managed',yuvContract:requested?'experimental-profile':'common-yuv',requestedOutput:batch.colorOutput.target,actualOutputs:[...entries.values()].map(entry=>entry.surface.outputTarget)});
+    log.info('media','WebGPU 色彩路径已启用。',{profile:mode,selection:commonPlanes?'explicit-common-planes':requested?'explicit-experiment':'resource-contract',nativeContract:'browser-managed',yuvContract:requested?'experimental-profile':'common-yuv',requestedOutput:getColorOutput().target,actualOutputs:[...entries.values()].map(entry=>entry.surface.outputTarget)});
   }catch(error){
     // 只清理本批候选，不全局 dispose，避免清掉新一代已提交资源。
     cleanupPending();
@@ -169,14 +157,13 @@ async function initializeLocked(sources:HTMLCanvasElement[],token:number,key:str
   }
 }
 async function initializeForConfiguration(sources: HTMLCanvasElement[], token: number, geometry?: Map<HTMLCanvasElement, PresentationGeometry | null>) {
-  const key = configurationKey(), promise = initializeLocked(sources, token, key, surfaceSettings(settings), geometry);
+  const key = configurationKey(), promise = initializeLocked(sources, token, key, geometry);
   const pending = { key, token, promise };
   initializing = pending;
   try { await promise; }
   finally { if (initializing === pending) initializing = undefined; }
 }
-export async function initializeGpuPresentation(sources: HTMLCanvasElement[], configuration = defaultPresentationSettings()) {
-  settings = configuration;
+export async function initializeGpuPresentation(sources:HTMLCanvasElement[]) {
   recoveryRemaining = 1;
   const token=gpuGuard.beginInitialize(sources);
   await initializeForConfiguration(sources,token);
@@ -230,9 +217,7 @@ export function gpuRedrawChannel(source: HTMLCanvasElement): boolean {
   if (!entry || entry.disabled || !entry.geometry) return false;
   try {
     if (!entry.surface.available) throw new Error('WebGPU resource unavailable');
-    if (!entry.surface.redrawChannel()) return false;
-    source.dataset.channel = entry.settings.channel;
-    return true;
+    return entry.surface.redrawChannel();
   } catch (error) {
     entry.disabled = true;
     entry.canvas.hidden = true;
@@ -242,12 +227,7 @@ export function gpuRedrawChannel(source: HTMLCanvasElement): boolean {
     return false;
   }
 }
-const colorStates = new WeakMap<GpuSurface, Pick<DecodedFrame, 'kind' | 'description'>>();
-function setEvidence(dataset: DOMStringMap, key: string, value: string | undefined) {
-  if (dataset[key] === value) return;
-  if (value === undefined) delete dataset[key];
-  else dataset[key] = value;
-}
+const colorStates = new WeakMap<HTMLCanvasElement, string>();
 const timings=new WeakMap<HTMLCanvasElement,{values:number[];count:number}>();
 export function gpuPaint(source:HTMLCanvasElement,frame:DecodedFrame){
   const start=performance.now();
@@ -255,10 +235,9 @@ export function gpuPaint(source:HTMLCanvasElement,frame:DecodedFrame){
   if (initializationError) throw initializationError;
   if (!entry || entry.disabled || !entry.surface.available) throw new Error('WebGPU 视频呈现不可用，请刷新页面或重启浏览器。');
   validateDescription(frame.description, frame.pixels?.byteLength);
-  const previous = colorStates.get(entry.surface);
-  if (previous?.kind !== frame.kind || !sameColorPolicy(previous.description, frame.description)) {
-    const policy = presentationColor(frame.kind, frame.description, entry.settings.colorOutput.preview);
-    colorStates.set(entry.surface, { kind: frame.kind, description: snapshotDescription(frame.description) });
+  const policy = presentationColor(frame.kind, frame.description), colorState = JSON.stringify([frame.kind, policy]);
+  if (colorStates.get(source) !== colorState) {
+    colorStates.set(source, colorState);
     log.info('media', 'WebGPU 上屏色彩路径', {canvas: source.id, kind: frame.kind, ...policy});
     if (policy.unsupportedHdr) log.warn('media', 'RGBA8 资源未完成 HDR 色彩转换，不适合色彩评审。', {canvas: source.id});
   }
@@ -266,16 +245,17 @@ export function gpuPaint(source:HTMLCanvasElement,frame:DecodedFrame){
   const unverifiedNativeHdr = frame.kind === 'video-sample' && !nativeHdr && isHdrTransfer(frame.description.sourceColor?.transfer);
   const preview = nativeHdr && !entry.surface.nativeHdrAvailable || unverifiedNativeHdr;
   const reason = unverifiedNativeHdr ? 'native-hdr-resource-unverified' : nativeHdr && preview ? entry.surface.nativeHdrReason
-    : frame.kind === 'rgba8' && entry.settings.colorOutput.target === 'hdr' ? 'rgba8-sdr-resource' : entry.surface.outputFallbackReason;
-  setEvidence(source.dataset, 'colorOutputReason', reason || undefined);
+    : frame.kind === 'rgba8' && getColorOutput().target === 'hdr' ? 'rgba8-sdr-resource' : entry.surface.outputFallbackReason;
+  if (reason) source.dataset.colorOutputReason = reason; else delete source.dataset.colorOutputReason;
   const rotation=frame.rotation??frame.sample?.rotation??0;
   const d=frame.description,swap=rotation===90||rotation===270;
   const width=swap?d.height:d.width,height=swap?d.width:d.height;
   if(source.width!==width)source.width=width;if(source.height!==height)source.height=height;
   let resource: VideoFrame | undefined;
   try{
+    entry.surface.setGeometry(entry.geometry,rotation);
     resource = frame.kind === 'video-sample' ? frame.sample!.toVideoFrame() : undefined;
-    entry.surface.present(resource ?? frame, undefined, undefined, preview, rotation);
+    entry.surface.present(resource ?? frame, undefined, undefined, preview);
   }
   catch (error) {
     entry.disabled = true;
@@ -284,14 +264,14 @@ export function gpuPaint(source:HTMLCanvasElement,frame:DecodedFrame){
     throw new Error('WebGPU 视频呈现失败。', {cause: error});
   }
   finally{resource?.close();}
-  setEvidence(source.dataset, 'colorExecutor', frame.kind === 'yuv' ? 'webgpu-yuv' : frame.kind === 'rgba8' ? 'webgpu-rgba' : preview ? 'webgpu-browser-sdr' : nativeHdr ? 'webgpu-browser-hdr-float' : 'webgpu-external');
-  setEvidence(source.dataset, 'displayTarget', entry.surface.outputTarget);
-  setEvidence(source.dataset, 'captureTarget', 'sdr');
-  setEvidence(source.dataset, 'channel', frame.kind==='yuv'?entry.settings.channel:'rgb');
-  setEvidence(source.dataset, 'colorContract', frame.kind==='yuv'?(isHdrTransfer(frame.description.color.transfer)?entry.surface.outputTarget==='hdr'?'common-yuv-hdr':'common-yuv-hdr-preview':experimentalProfile?'profile-yuv-sdr':'common-yuv-sdr'):frame.kind==='rgba8'?'rgba-resource':'browser-managed');
-  const timing=timings.get(source)??{values:[],count:0},values=timing.values;values[timing.count++ % 128] = performance.now() - start;timings.set(source,timing);
+  source.dataset.colorExecutor=frame.kind === 'yuv' ? 'webgpu-yuv' : frame.kind === 'rgba8' ? 'webgpu-rgba' : preview ? 'webgpu-browser-sdr' : nativeHdr ? 'webgpu-browser-hdr-float' : 'webgpu-external';
+  source.dataset.displayTarget=entry.surface.outputTarget;
+  source.dataset.captureTarget='sdr';
+  source.dataset.channel=frame.kind==='yuv'?getPresentationChannel():'rgb';
+  source.dataset.colorContract=frame.kind==='yuv'?(isHdrTransfer(frame.description.color.transfer)?entry.surface.outputTarget==='hdr'?'common-yuv-hdr':'common-yuv-hdr-preview':experimentalProfile?'profile-yuv-sdr':'common-yuv-sdr'):frame.kind==='rgba8'?'rgba-resource':'browser-managed';
+  const timing=timings.get(source)??{values:[],count:0},values=timing.values;values.push(performance.now()-start);if(values.length>128)values.shift();timing.count++;timings.set(source,timing);
   if(timing.count%32===0){const sorted=[...values].sort((a,b)=>a-b);source.dataset.colorPerformance=JSON.stringify({submitP50:sorted[Math.floor(sorted.length*.5)],submitP95:sorted[Math.floor(sorted.length*.95)],submitMax:sorted.at(-1)});}
-  return entry.settings.colorOutput.target;
+  return true;
 }
 export function gpuRendererName(source: HTMLCanvasElement) {
   const entry = entries.get(source);
@@ -333,6 +313,5 @@ export function gpuDrain(source: HTMLCanvasElement) {
 export function disposeGpuPresentation(){
   // 显式释放同样使在途初始化失效；旧任务迟到只清理自己，不再全局清理。
   gpuGuard.invalidate();
-  settings = defaultPresentationSettings();
   disposeCommittedLocked();
 }

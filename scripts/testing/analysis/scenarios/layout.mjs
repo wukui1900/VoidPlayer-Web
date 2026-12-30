@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { selectDiagrams, inspectCurrentWindow } from '../controls.mjs';
 import { assertCachedDisplayReuse } from '../display-reuse.mjs';
-import { waitForAsyncCondition, settleAppearance } from '../../browser-contracts.mjs';
+import { settleAppearance } from '../../browser-contracts.mjs';
 
 
 export async function run(context) {
@@ -46,7 +46,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
 
       for (const input of ['local-file', 'library']) await context.stage(`layout-${input}`, async () => {
         console.log(`${engine}: overlay and opt-in analysis ${input}`);
-        if (await page.locator('#toggle-analysis').getAttribute('aria-expanded') === 'true') await selectDiagrams(page, 'overview');
+        if (await page.locator('#analysis-panel').isVisible()) await selectDiagrams(page, 'overview');
         for (const slot of ['A', 'B']) {
           await call('remove_review_track', { slot });
           const name = slot === 'A' ? 'stream.mp4' : 'stream-2.mp4';
@@ -56,7 +56,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         }
         await stable(); await call('seek_review', { ptsUs: 3_200_000 });
         const beforeOverview = requests.length;
-        if (await page.locator('#toggle-analysis').getAttribute('aria-expanded') !== 'true') await page.locator('#toggle-analysis').click();
+        if (!await page.locator('#analysis-panel').isVisible()) await page.locator('#toggle-analysis').click();
         await page.waitForFunction(() => Number(document.querySelector('#analysis-canvas')?.dataset.plotRight) > 0);
         assert.equal(await page.locator('#analysis-load-metrics [data-metric="qp"]').getAttribute('aria-pressed'), 'false', 'QP is opt-in');
         assert.deepEqual((await call('get_uri_state')).layout.analysisView.loadMetrics, ['bitrate']);
@@ -161,7 +161,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
         assert.deepEqual((await call('get_uri_state')).layout.analysisView.loadMetrics.sort(),['bitrate','qp']);
         await qpButton.click();
         await selectDiagrams(page, 'nalu-size');
-        await waitForAsyncCondition(page, async () => (await Promise.all(['A','B'].map(slot => window.voidPlayer.tools.find(t=>t.name==='get_bitstream_analysis_state').execute({slot})))).every(result=>result.state==='ready' && result.stream?.pictures===120), undefined, {timeout:30000});
+        await page.waitForFunction(async () => (await Promise.all(['A','B'].map(slot => window.voidPlayer.tools.find(t=>t.name==='get_bitstream_analysis_state').execute({slot})))).every(result=>result.state==='ready' && result.stream?.pictures===120), undefined, {timeout:30000});
         // Keep automatic chart demand out of the overlay-only cache assertion.
         // A picture inspection may preempt and then resume a summary stream.
         await selectDiagrams(page, 'overview');
@@ -788,7 +788,7 @@ const { page, artifact, engine, limitsDir, overlayOnly, errors, requests, rows, 
       // The same controls over three real decoded videos in both UI themes.
       // Contrast/alpha assertions complement saved screenshots; they do not infer
       // universal contrast compliance from one static frame.
-      if (await page.locator('#toggle-analysis').getAttribute('aria-expanded') === 'true') await page.locator('#toggle-analysis').click();
+      if (await page.locator('#analysis-panel').isVisible()) await page.locator('#toggle-analysis').click();
       for (const slot of ['A','B']) await call('remove_review_track', {slot});
       await page.setViewportSize({width:1280,height:900});
       const controlStyle = selector => page.locator(selector).evaluate(el => {

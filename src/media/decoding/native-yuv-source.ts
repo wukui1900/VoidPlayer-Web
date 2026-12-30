@@ -1,5 +1,4 @@
 import type {DecodedFrame,MediaSource} from '../contract.ts';
-import { frameIterator, withFrameAccess } from '../source-view.ts';
 import { sharePixelFrame } from './pixel-frame.ts';
 import {MediaOpenError} from '../../../shared/media/io/media-errors.ts';
 import {chromaOffset,resolveYuvColor,validateYuv,yuvSample,visibleChromaBounds} from '../../../shared/color/yuv-color.ts';
@@ -138,62 +137,39 @@ export function nativeYuvSource(source:MediaSource,depth:number,chromaLocation:n
   }
   // Async-generator return normally queues behind next(). Signal cancellation
   // before enqueueing it; an unfinished first next may still own a late frame.
-  function openPipeline(open: () => AsyncGenerator<DecodedFrame>, after = -Infinity, limit = Infinity) {
-    const producerControl = new AbortController(), consumerControl = new AbortController();
-    const generator = pipeline(open, producerControl, after, limit);
-    let outstanding = 0, cancelRequested = false;
-    const cancel = (reason: unknown) => {
-      cancelRequested = true;
-      consumerControl.abort(reason);
-      producerControl.abort(reason);
+  function openPipeline(open:()=>AsyncGenerator<DecodedFrame>){
+    const producerControl=new AbortController(),consumerControl=new AbortController();
+    const generator=pipeline(open,producerControl),next=generator.next.bind(generator),finish=generator.return.bind(generator),raise=generator.throw.bind(generator);
+    let outstanding=0,cancelRequested=false;
+    generator.next=async(...args)=>{
+      if(cancelRequested)return {done:true,value:undefined};assertActive();outstanding++;
+      try{return await readInput(next(...args),result=>{if(!result.done)result.value.close();},consumerControl.signal);}
+      catch(error){if(cancelRequested)return {done:true,value:undefined};throw error;}
+      finally{outstanding--;}
     };
-    return frameIterator({
-      next: async (...args) => {
-        if (cancelRequested) return { done: true, value: undefined };
-        assertActive();
-        outstanding++;
-        try {
-          return await readInput(generator.next(...args), result => {
-            if (!result.done) result.value.close();
-          }, consumerControl.signal);
-        } catch (error) {
-          if (cancelRequested) return { done: true, value: undefined };
-          throw error;
-        } finally { outstanding--; }
-      },
-      return: async value => {
-        if (cancelRequested) return { done: true, value: await value };
-        const busy = outstanding > 0;
-        cancel(aborted());
-        const returning = generator.return(value);
-        if (!busy) return returning;
-        void returning.catch(() => {});
-        return { done: true, value: await value };
-      },
-      throw: async error => {
-        const busy = outstanding > 0;
-        cancel(error);
-        const throwing = generator.throw(error);
-        if (!busy) return throwing;
-        void throwing.catch(() => {});
-        throw error;
-      },
-    });
+    const cancel=(reason:unknown)=>{cancelRequested=true;consumerControl.abort(reason);producerControl.abort(reason);};
+    generator.return=async value=>{
+      if(cancelRequested)return {done:true,value:await value};
+      const busy=outstanding>0;cancel(aborted());const returning=finish(value);
+      if(busy){void returning.catch(()=>{});return {done:true,value:await value};}return returning;
+    };
+    generator.throw=async error=>{
+      const busy=outstanding>0;cancel(error);const throwing=raise(error);
+      if(busy){void throwing.catch(()=>{});throw error;}return throwing;
+    };
+    return generator;
   }
-  async function* pipeline(open:()=>AsyncGenerator<DecodedFrame>,controller:AbortController,after:number,limit:number){
+  async function* pipeline(open:()=>AsyncGenerator<DecodedFrame>,controller:AbortController){
     assertActive();if(controller.signal.aborted)return;const iterator=open();
     const pending:Promise<DecodedFrame>[]=[];let ended=false,cancelled=false,failure:unknown,inputPending=false;
     let wakeConsumer:(()=>void)|undefined,wakeProducer:(()=>void)|undefined;
     const producer=(async()=>{
-      let submitted = 0;
-      try{while(submitted < limit && !cancelled && !controller.signal.aborted){
+      try{while(!cancelled&&!controller.signal.aborted){
         while(pending.length>=depth&&!cancelled)await new Promise<void>(r=>wakeProducer=r);
         if(cancelled||controller.signal.aborted)break;assertActive();
         inputPending=true;const input=iterator.next();input.then(()=>inputPending=false,()=>inputPending=false);
         const next=await readInput(input,next=>{if(!next.done)next.value.close();},controller.signal);if(next.done)break;
         if(cancelled){next.value.close();break;}
-        if (next.value.ptsUs <= after) { next.value.close(); continue; }
-        submitted++;
         const p=convert(next.value);p.catch(()=>{});pending.push(p);wakeConsumer?.();wakeConsumer=undefined;
       }}catch(error){failure=error;}finally{ended=true;wakeConsumer?.();}
     })();
@@ -210,23 +186,25 @@ export function nativeYuvSource(source:MediaSource,depth:number,chromaLocation:n
       await Promise.all(pending.map(p=>p.then(f=>f.close(),()=>{})));
     }
   }
-  return withFrameAccess(source, {
+  return {
+    get info(){return source.info;},set info(info){source.info=info;},
+    get onInfoChange(){return source.onInfoChange;},set onInfoChange(fn){source.onInfoChange=fn;},
+    ensureIndexed:source.ensureIndexed?.bind(source),
+    requestCachedAudio:source.requestCachedAudio?.bind(source),
+    setCachedAudioEnabled:source.setCachedAudioEnabled?.bind(source),
+    get onCachedAudio(){return source.onCachedAudio;},set onCachedAudio(fn){source.onCachedAudio=fn;},
+    getAnalysisCapability:source.getAnalysisCapability?.bind(source),
+    getBitstreamFlvIndex:source.getBitstreamFlvIndex?.bind(source),
+    getBitstreamIndex:source.getBitstreamIndex?.bind(source),
+    bitstreamIndexIdentity:source.bitstreamIndexIdentity,
+    queryAnalysis:source.queryAnalysis?.bind(source),
+    rankAnalysisTime:source.rankAnalysisTime?.bind(source),
+    analysisSampleAtNumber:source.analysisSampleAtNumber?.bind(source),
+    locateAnalysisSample:source.locateAnalysisSample?.bind(source),
     frameAt:async pts=>{assertActive();return convert(await readInput(sourceFrameAt(pts),frame=>frame.close()));},
-    async framesAfter(pts, count) {
-      assertActive();
-      const result: DecodedFrame[] = [];
-      if (!(count > 0)) return result;
-      const open = sourceFramesFollowing ?? sourceFramesFrom;
-      try {
-        for await (const frame of openPipeline(() => open(pts), pts, count)) result.push(frame);
-        return result;
-      } catch (error) {
-        result.forEach(frame => frame.close());
-        throw error;
-      }
-    },
+    async framesAfter(pts,count){const result:DecodedFrame[]=[];try{for await(const frame of openPipeline(()=>sourceFramesFrom(pts))){if(frame.ptsUs<=pts){frame.close();continue;}result.push(frame);if(result.length>=count)break;}return result;}catch(error){result.forEach(f=>f.close());throw error;}},
     framesFrom:pts=>openPipeline(()=>sourceFramesFrom(pts)),
     ...(sourceFramesFollowing?{framesFollowing:(pts:number)=>openPipeline(()=>sourceFramesFollowing(pts))}:{}),
     dispose(){if(disposed)return;disposed=true;stop(aborted());if(ownsSource)source.dispose();},
-  });
+  };
 }

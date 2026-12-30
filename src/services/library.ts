@@ -1,4 +1,3 @@
-import type { LibraryBrowsePage, LibraryEntry } from '../../shared/service/library.ts';
 import type {DecodeConfiguration} from '../../shared/color/decode-policy-types.ts';
 import {captureDecodeConfiguration} from '../media/policy/color-mode.ts';
 import {updateMediaInfo} from '../media/state.ts';
@@ -11,14 +10,27 @@ import {ownLibraryIndexReference} from '../media/indexing/library-index-referenc
 // Client side of the optional media-library service (browser/server/). The app
 // works without it: when no service answers, the library is simply unavailable.
 
-export type { LibraryEntry, LibraryRoot } from '../../shared/service/library.ts';
+export interface LibraryEntry {
+  id: string;
+  name: string;
+  root: string;
+  size: number;
+  lastModified: number;
+  version?: string;
+  state?: string;
+  rootId?: string;
+  storage?: 'provider';
+  /** Current-recipe cover presence from the browse page; advisory only. */
+  thumbnail?: boolean;
+  thumbnailEpoch?: number;
+  thumbnailRevision?: string;
+}
 
 export function mediaUrl(id: string, version?: string): string {
   return `/api/media/${encodeURIComponent(id)}/content${version ? `?v=${encodeURIComponent(version)}` : ''}`;
 }
 
 export async function openLibraryItem(entry: LibraryEntry, onProgress?: MediaOpenProgress, signal?: AbortSignal, configuration:DecodeConfiguration=captureDecodeConfiguration()): Promise<MediaSource> {
-  configuration = captureDecodeConfiguration(configuration);
   if (entry.state && entry.state !== 'ready') throw new Error(entry.state === 'pending' ? '片源仍在写入，请稍后重试。' : '片源已从媒体库移除。');
   contextLog().info('media', '从媒体库载入', { id: entry.id, name: entry.name, root: entry.root, size: entry.size });
   if(!entry.version){const current=await fetchLibraryItem(entry.id,signal);if(!current?.version)throw new Error('媒体库片源版本不可用。');entry=current;}
@@ -27,9 +39,20 @@ export async function openLibraryItem(entry: LibraryEntry, onProgress?: MediaOpe
   return source;
 }
 
-export interface LibraryPage extends LibraryBrowsePage {
+export interface LibraryRoot { storage?: 'provider'; id: string; name: string; state: string; error: string | null; scannedAt: number | null; availableBytes?: number | null; totalBytes?: number | null }
+export interface LibraryPage {
   /** Validator for this exact browse response; owned by the browsing view. */
   etag?: string;
+  entries: LibraryEntry[];
+  directories: { rootId: string; path: string; name: string }[];
+  roots: LibraryRoot[];
+  total: number; offset: number; limit: number; nextOffset: number | null; revision: number;
+  ready: boolean; scanning: boolean;
+  directoryChecked?: boolean;
+  directoryChecking?: boolean;
+  thumbnailEpoch?: number;
+  thumbnailRevision?: string;
+  job: { id: number; state: string; visited: number; files: number; errors: number; current_path: string | null } | null;
 }
 export interface LibraryQuery { root?: string; directory?: string; search?: string; recursive?: boolean; offset?: number; revision?: number; limit?: number }
 export class LibraryChangedError extends Error {}

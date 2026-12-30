@@ -13,11 +13,6 @@ uses at most two decoder threads. Both CPU budget recovery and VVC live tuning r
 Progressive FLV/TS opens can establish cadence when their index finishes. Manual VVC settings keep their
 independent thread and frame-context counts.
 
-During a random-access seek, WASM may skip conversion before a known, non-colliding packet PTS.
-If that floor is missing from actual output, seek retries from the same anchor without the threshold.
-Unknown identities and colliding clocks use the output-led path. Only discarded buffers can be recycled.
-WebCodecs waits at the bounded input window and wakes on output or failure, with no per-packet timer.
-
 ## Admitted combinations
 
 | Container | Video | Playback and analysis boundary |
@@ -45,14 +40,6 @@ TS and Matroska index schemas/builds are owned by
 `shared/media/containers/matroska-packet-index.ts`. Release locks and actual core
 capability manifests define the consumed artifacts. Historical pins and initial
 migration matrices are not current support tables.
-
-Mediabunny 1.66 exposes input track ordinals. For MP4 the selected video
-ordinal counts video handlers with a media clock and a nonempty visual sample description.
-It resolves to the corresponding `tkhd` ID for `trex`/`tfhd`. Fragmented MP4 still
-requires exactly one declared video handler. TS uses the PID and stream type from the
-program map. Matroska uses the sole video TrackNumber and matches packet
-locators to the independently parsed frame payload offsets. Parser upgrades
-invalidate these cached indexes. They leave source versions and annotations intact.
 
 ## Elementary streams
 
@@ -83,9 +70,8 @@ Installed Chromium PWAs advertise the same six extensions for OS launch.
 
 ## Identity, clocks and ownership
 
-TS locators are opaque packet locators, not payload byte offsets. Transport
-validation and PES-header parsing consume the same forward blocks as picture
-enumeration, preserving original 90 kHz ticks and explicit missingness. Derived TS
+TS locators are opaque packet locators, not payload byte offsets. The PES-header
+supplement preserves original 90 kHz ticks and explicit missingness. Derived TS
 presentation timestamps cannot mint exact picture identity. Matroska retains
 original cluster/block clocks and TimestampScale; raw DTS remains null and is
 never replaced with PTS. Payload reads verify the selected locator, size,
@@ -104,16 +90,14 @@ scan. Runtime indexes are sealed after complete enumeration or verified delivery
 through the application's own source-bound library protocol.
 
 - Local opens use a session-local source identity. File name, size and mtime do
-  not authenticate a cached packet table. Eligible TS can begin with a verified
-  playback prefix and resume the same scanner. The prefix cannot authorize exact
-  analysis. See [startup and library delivery](unified-indexing.md#current-behavior).
+  not authenticate a cached packet table. Eligible TS can begin with a bounded
+  playback prefix; that prefix cannot authorize complete exact analysis.
 - Library indexes bind media ID/version/size, selected stream, parser build and
   integrity. The server validates source version before and after scanning and
   owns the persistent seal. Self-asserted complete JS uploads are rejected.
 - Library consumers bind the content URL to the application's origin and source version.
   The index endpoint resolves the ready file, and the consumer validates the returned
-  document or contiguous TS progress batches against the expected version and
-  byte size before using packet offsets. A partial timeline never seals an index.
+  document against the expected version and byte size before using packet offsets.
   Index redirects are rejected. Corrupt or incompatible documents rebuild with
   JS. A missing required library index does not trigger a client full-track scan
   or a whole-container WASM fallback.

@@ -2,16 +2,20 @@ import { configureFrameResourceDemand } from '../../src/media/policy/frame-resou
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareYuvFrame } from '../../src/media/decoding/yuv-frame.ts';
+import { getColorMode, setColorMode } from '../../src/media/policy/color-mode.ts';
 import { rgbaDescription } from '../../shared/media/frame-description.ts';
 import type { DecodedFrame } from '../../src/media/contract.ts';
 
 test('browser mode retains native color ownership without an active GPU surface',async()=>{
-  let copied=0,closed=0;
+  const previous=getColorMode();let copied=0,closed=0;
   const frame={kind:'video-sample',description:rgbaDescription(2,2,{format:'I420'}),
     sample:{toVideoFrame(){copied++;throw new Error('must retain native resource');}},
     close(){closed++;}} as unknown as DecodedFrame;
-  assert.equal(await prepareYuvFrame(frame, undefined, false, 'browser'), frame);
-  assert.equal(copied, 0); assert.equal(closed, 0);
+  try{
+    setColorMode('browser');
+    assert.equal(await prepareYuvFrame(frame),frame);
+    assert.equal(copied,0);assert.equal(closed,0);
+  }finally{setColorMode(previous);}
 });
 
 test('native YUV copy owns bytes, budgets both resources, and keeps timings out of metadata',async()=>{
@@ -45,6 +49,7 @@ test('normal native copies release the decoder sample before queuing and recycle
 });
 
 test('consumer resource demand switches at frame pulls and plane copies stay inside backpressure', async () => {
+  const previous = getColorMode();
   let retain = true,
     copies = 0,
     closed = 0,
@@ -83,6 +88,7 @@ test('consumer resource demand switches at frame pulls and plane copies stay ins
     },
   } as unknown as DecodedFrame;
   try {
+    setColorMode('reference');
     configureFrameResourceDemand(() => retain);
     assert.equal(await prepareYuvFrame(frame), frame);
     assert.equal(copies, 0);
@@ -108,5 +114,6 @@ test('consumer resource demand switches at frame pulls and plane copies stay ins
   } finally {
     finish();
     configureFrameResourceDemand(() => false);
+    setColorMode(previous);
   }
 });

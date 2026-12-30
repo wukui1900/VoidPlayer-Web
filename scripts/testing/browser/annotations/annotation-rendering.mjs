@@ -6,7 +6,7 @@ await withBrowserFixture({ caseName: 'annotation-rendering', engine: name, pageO
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await checkSplitHeaders(await newContext({viewport:{width:1408,height:789},deviceScaleFactor:2}),base);
  await ready();
-
+ 
  await page.evaluate(async()=>{const tool=n=>window.voidPlayer.tools.find(t=>t.name===n);const lib=await tool('list_library').execute({});for(const [slot,name]of [['A','av1_10s_1920x1080.webm'],['B','ffv1_yuv422p_8bit.mkv']]) await tool('load_library_item').execute({slot,id:lib.entries.find(e=>e.name===name).id});});
  if(await page.locator('#toggle-sources').getAttribute('aria-expanded')==='true')await page.locator('#toggle-sources').click();
  await page.waitForFunction(()=>![...document.getAnimations()].some(a=>a.playState==='running'&&a.effect?.getComputedTiming().iterations!==Infinity));
@@ -115,7 +115,6 @@ async function checkWorkspace(context, url) {
  assert.equal(await page.locator('#annotation-toolbar').isVisible(),false,'plain clicks do not open an editor or create a mark');
  // No annotate-button entry: eight handles must be present during the first drag.
  await page.mouse.move(first.x,first.y);await page.mouse.down();await page.mouse.move(first.x+first.width,first.y+first.height,{steps:8});
- await page.locator('#drawing-B [data-corner]').first().waitFor({ state: 'visible' });
  assert.equal(await page.locator('#drawing-B [data-corner]').count(),8,'first live drag uses the same eight round handles');
  assert.equal(await page.locator('[id^=region-]').count(),0,'old blue region overlay is removed');
  await page.mouse.up();

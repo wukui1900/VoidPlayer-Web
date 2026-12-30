@@ -1,6 +1,6 @@
 # 脚本职责索引
 
-自动回归的选择以 [测试清单](testing/manifest.json) 为准；本地与 CI 共用 [执行入口](run-tests.mjs)。使用说明见 [验证文档](../docs/testing.md)。Node 测试直接执行所属目录下的文件。仍有顶层兼容脚本时，清单的 `implementation` 指向实际文件。每项只执行一次。
+自动回归的选择以 [测试清单](testing/manifest.json) 为准；本地与 CI 共用 [执行入口](run-tests.mjs)。使用说明见 [验证文档](../docs/testing.md)。原有顶层命令保留兼容，实际实现通过清单的 `implementation` 关联；不要同时执行兼容入口与实现文件。
 
 | 职责 | 目录或保留的专用入口 | 使用方式 |
 | --- | --- | --- |
@@ -25,8 +25,6 @@ Vite 与独立程序共用 `release-version.mjs` 的版本规则。标签构建�
 完整发布的 `sites-release` job 使用同一标签和 core 产物制作静态包，`release-set` 要求三平台程序包与静态包齐全、同修订且 core 字节相同，再统一上传八份附件到草稿。
 
 `build-frontend.mjs` 生成独立候选，`publish-frontend.mjs` 校验并发布到服务数据目录；部署操作见[前端发布](../deploy/operations.md#只发布前端)。
-
-完整版和 Sites 分别在 `.run/frontend-build`、`.run/sites-build` 中暂存候选。构建期间各自持有空 SQLite 文件的独占锁，进程异常退出后由系统释放。同一目标同时仅允许一个写入者。替换中断后，下次构建先恢复上一版目录，再生成新候选。
 
 `dist/build-info.json` 与网页模块由同一份构建信息生成。打包前校验版本、完整修订、标签和工作区状态，防止把预览网页装进正式程序。`release-version-browser` 在 Linux/Windows 原生 CI 中从解压包检查首页及关于页面，与服务端和 manifest 的版本逐字一致；可用 `node scripts/check-release-browser.mjs /path/to/package.tar.gz chromium --version-only` 单独运行，不需要视频素材。
 

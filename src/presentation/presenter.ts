@@ -1,13 +1,15 @@
-import type { PresentationResources } from './retained-frame.ts';
+import type { SessionResources } from '../session/resources.ts';
 import { gpuPaint, gpuCapture, gpuRendererName, gpuGeometry, gpuRedrawChannel, disposeGpuPresentation, observeGpuRecovery } from './webgpu-presenter.ts';
 import { retainPresentationFrame } from './retained-frame.ts';
 import { thumbnailPixels, thumbnailSize } from '../../shared/thumbnails/pixels.ts';
+import { getPresentationChannel } from './presentation-channel.ts';
 import { validateDescription } from '../../shared/media/frame-description.ts';
 import { presentationColor } from './presentation-color.ts';
 import { THUMB_MAX_EDGE } from '../../shared/thumbnails/contract.ts';
 import type { PresentationGeometry } from './presentation-surface.ts';
 import type { DecodedFrame } from '../media/contract.ts';
 import { log } from '../logging/log.ts';
+import { getColorOutput } from '../../shared/color/color-output.ts';
 import {hdrDisplayAvailable} from './display-capabilities.ts';
 
 // Presentation is the only place that decides HOW a decoded frame reaches the
@@ -24,9 +26,9 @@ export function paintFrame(canvas: HTMLCanvasElement, frame: DecodedFrame) {
 }
 function paintFrameNow(canvas: HTMLCanvasElement, frame: DecodedFrame, recovering = false) {
   const start = performance.now();
-  const requestedTarget = gpuPaint(canvas, frame);
+  gpuPaint(canvas, frame);
   if (!recovering) frame.presentedCommit = ++presentedCommit;
-  const hdr = canvas.dataset.displayTarget === 'hdr';
+  const requestedTarget = getColorOutput().target, hdr = canvas.dataset.displayTarget === 'hdr';
   frame.presentation = {requestedTarget, actualTarget: hdr ? 'hdr' : 'sdr', captureTarget: 'sdr',
     executor: canvas.dataset.colorExecutor!, contract: canvas.dataset.colorContract!, displayHdr: hdrDisplayAvailable(),
     outputColorSpace: hdr ? 'display-p3' : 'srgb', outputFormat: hdr ? 'float16' : 'unorm8', toneMapping: hdr ? 'extended' : 'standard',
@@ -45,11 +47,11 @@ export function presentationPerformance(canvas:HTMLCanvasElement) {
   return {count:state.count,window:state.copy.length,copyMs:summary(state.copy),submitMs:summary(state.submit)};
 }
 
-const captureBudgets = new WeakMap<HTMLCanvasElement, PresentationResources>();
+const captureBudgets = new WeakMap<HTMLCanvasElement, SessionResources>();
 const captureLeases = new Map<HTMLCanvasElement, () => void>();
 const retainedFrames = new Map<HTMLCanvasElement, DecodedFrame>();
 const recoveryObservers = new WeakMap<HTMLCanvasElement, (frame: DecodedFrame) => void>();
-export function bindPresentationResources(canvas: HTMLCanvasElement, resources: PresentationResources, recovered?: (frame: DecodedFrame) => void) {
+export function bindPresentationResources(canvas: HTMLCanvasElement, resources: SessionResources, recovered?: (frame: DecodedFrame) => void) {
   captureBudgets.set(canvas, resources);
   if (recovered) recoveryObservers.set(canvas, recovered);
 }
@@ -58,6 +60,7 @@ export function redrawPresentationChannel() {
   for (const [canvas, frame] of retainedFrames) {
     if (frame.kind !== 'yuv' || !currentGeometry.get(canvas)) continue;
     if (!gpuRedrawChannel(canvas)) throw new Error('WebGPU 通道画面不可用。');
+    canvas.dataset.channel = getPresentationChannel();
   }
 }
 function recoverFrame(canvas: HTMLCanvasElement) {

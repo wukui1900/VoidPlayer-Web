@@ -7,7 +7,6 @@ import { validateRange, validateStream } from '../../shared/analysis/bitstream/c
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AnalysisResult } from '../../shared/analysis/bitstream/contract.ts';
-import { blockCursor } from '../../shared/analysis/bitstream/block-records.ts';
 import { OwnedBlocks, packLegacy, summaryOf, legacyOf, encodeProduct, decodeProduct, validateProduct, validateRecords, PRODUCT_LIMIT } from '../../shared/analysis/bitstream/products.ts';
 import { predictionType, blockColor, qpGradient, summarizeBlocks } from '../../src/ui/analysis/picture-overlay/block-display.ts';
 import { DiagramStore } from '../../shared/analysis/bitstream/diagrams.ts';
@@ -99,17 +98,6 @@ test('summary has independent readable coverage after blocks eviction', () => {
 });
 test('packed transport preserves null, checksums header and payload, owns buffers', async () => {
   const original = result(), packed = packLegacy(original), owned = new OwnedBlocks(packed);
-  const view = owned.view();
-  assert.ok(Object.isFrozen(view.blocks[0]));
-  const a = blockCursor(view.blocks), b = blockCursor(view.blocks);
-  const first = a(0);
-  assert.equal(first, a(0), 'a scan reuses one record');
-  assert.notEqual(first, b(0), 'nested scans have independent scratch storage');
-  assert.equal(first.qp, original.blocks[0].qp);
-  Object.assign(first, { qp: 777 });
-  assert.equal(view.blocks[0].qp, original.blocks[0].qp, 'no mutable owner alias');
-  assert.equal(b(0).qp, original.blocks[0].qp);
-  assert.equal(a(0).qp, original.blocks[0].qp);
   new Uint8Array(packed.payload).fill(0);
   assert.deepEqual(owned.legacy(), original);
   const transfer = owned.copy(); structuredClone(transfer, {transfer: [transfer.payload]});
@@ -235,244 +223,19 @@ test('bounded response rejects lying content length without allocating beyond th
   await assert.rejects(readBoundedResponse(response),/Oversized/);
   await assert.rejects(readBoundedResponse(new Response('x',{headers:{'content-length':String(PRODUCT_LIMIT.frame+1)}})),/budget/);
 });
-test('analysis startup removes only stale owned scratch files', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const fs = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { randomUUID } = await import('node:crypto');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-cache-interrupted-'));
-  t.after(() => fs.rm(folder, { recursive: true, force: true }));
-  const id = 'a'.repeat(64), owned = randomUUID() + '.tmp', active = randomUUID() + '.tmp';
-  const fresh = randomUUID() + '.tmp', directory = randomUUID() + '.tmp';
-  const stale = [owned, id + '.json.page.tmp', id + '.json.product.tmp', id + '.json.quality.' + randomUUID() + '.tmp'];
-  for (const name of [...stale, active, fresh, 'unrelated.tmp']) {
-    const file = join(folder, name);
-    await fs.writeFile(file, 'incomplete');
-    if (name !== fresh) await fs.utimes(file, 1, 1);
-  }
-  await fs.mkdir(join(folder, directory));
-  await fs.utimes(join(folder, directory), 1, 1);
-  const store = new AnalysisStore(folder, undefined, () => new Set([join(folder, active)]));
-  await store.putQualityReport(id, { ok: true });
-  assert.deepEqual((await fs.readdir(folder)).sort(), [active, fresh, directory, 'unrelated.tmp', id + '.json.quality'].sort());
-});
-
-test('fresh analysis scratch files count against quota until safe to collect', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const fs = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { randomUUID } = await import('node:crypto');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-cache-restart-'));
-  t.after(() => fs.rm(folder, { recursive: true, force: true }));
-  const scratch = join(folder, randomUUID() + '.tmp'), id = 'b'.repeat(64);
-  await fs.writeFile(scratch, Buffer.alloc(1000));
-  const store = new AnalysisStore(folder, 1024);
-  await assert.rejects(store.putQualityReport(id, { ok: true }), /quota/);
-  assert.equal((await fs.stat(scratch)).size, 1000);
-  const future = Date.now() + 25 * 60 * 60 * 1000;
-  t.mock.method(Date, 'now', () => future);
-  await store.putQualityReport(id, { ok: true });
-  assert.deepEqual(await fs.readdir(folder), [id + '.json.quality']);
-});
-
-test('eviction invalidates summary allocation history before a new page is admitted', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const fs = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { createHash } = await import('node:crypto'), { productKey } = await import('../../shared/analysis/bitstream/products.ts');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-cache-evicted-head-'));
-  t.after(() => fs.rm(folder, { recursive: true, force: true }));
-  const store = new AnalysisStore(folder, 8192), summary = summaryOf(result());
-  const id = createHash('sha256').update(productKey({ ...summary.picture, au: 0 }, summary.buildId, null, 'summary')).digest('hex');
-  await store.putOutput(id, summary);
-  // Isolate the admission limit without a fixture containing a quarter million JSON nodes.
-  const pages = Reflect.get(store, 'pages') as Map<string, { nodes: number }>;
-  const cached = pages.values().next().value!;
-  cached.nodes = 262144;
-  await store.putQualityReport(id, { text: 'x'.repeat(7900) });
-  await assert.rejects(fs.stat(store.productFile(id)), { code: 'ENOENT' });
-  const next = { ...summary, picture: { ...summary.picture, au: 4 } };
-  await store.putOutput(id, next);
-  assert.equal(await store.getOutput(id, 3), null);
-  assert.deepEqual(await store.getOutput(id, 4), next);
-  assert.equal(pages.size, 1);
-});
-
-test('post-commit sharing violations never replay a page and partial writes resume exactly once', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const { default: fs } = await import('node:fs/promises');
-  const { syncBuiltinESMExports } = await import('node:module');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-cache-stamps-'));
-  const store = new AnalysisStore(folder), id = 'f'.repeat(64);
-  const refs = Array.from({ length: 5 }, (_, i) => ({
-    id, cursor: i + 1, au: i, gop: { startAu: 0, endAu: 5, configuration: 0, anchor: 'closed' as const },
-  }));
-  const persist = (n: number) => store.putStreamPage(id, 0, refs.slice(0, n), new Set());
-  const file = store.streamPageFile(id, 0);
-  const { open, lstat } = fs;
-  let failStats = 1, writes = 0;
-  try {
-    const swaps = t.mock.method(fs, 'rename');
-    t.mock.method(fs, 'lstat', async (...args: Parameters<typeof lstat>) => {
-      if (args[0] === file && failStats-- > 0) throw Object.assign(Error('locked'), { code: 'EPERM' });
-      return lstat(...args);
-    });
-    t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
-      const handle = await open(...args);
-      if (args[1] === 'r+') {
-        const write = handle.write.bind(handle);
-        t.mock.method(handle, 'write', (bytes: Buffer, offset: number, length: number, pos: number) => {
-          writes++;
-          return write(bytes, offset, Math.min(length, 37), pos);
-        });
-      }
-      return handle;
-    });
-    syncBuiltinESMExports();
-    await persist(1);
-    failStats = 9;
-    await persist(2);
-    assert.ok(writes > 1, 'positive short writes advance through the record');
-    assert.equal(swaps.mock.callCount(), 1, 'a committed append must never be reinstalled');
-    assert.deepEqual(await store.streamPage(id, 0), refs.slice(0, 2));
-    await persist(3);
-    failStats = 0;
-    await persist(4); await persist(5);
-    assert.deepEqual(await store.streamPage(id, 0), refs);
-  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await fs.rm(folder, { recursive: true, force: true }); }
-});
-
-test('cache quota scans once, and transient read/write failures cannot discard prior commits', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const { default: fs } = await import('node:fs/promises');
-  const { syncBuiltinESMExports } = await import('node:module');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { createHash } = await import('node:crypto'), { productKey } = await import('../../shared/analysis/bitstream/products.ts');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-cache-io-'));
-  const store = new AnalysisStore(folder), summary = summaryOf(result());
-  const id = createHash('sha256').update(productKey({ ...summary.picture, au: 0 }, summary.buildId, null, 'summary')).digest('hex');
-  const next = { ...summary, picture: { ...summary.picture, au: 4 } };
-  const busy = () => { throw Object.assign(Error('transient cache contention'), { code: 'EBUSY' }); };
-  const restore = () => { t.mock.restoreAll(); syncBuiltinESMExports(); };
-  try {
-    const scan = t.mock.method(fs, 'readdir');
-    syncBuiltinESMExports();
-    await store.putOutput(id, summary);
-    await store.putQualityReport(id, { complete: true });
-    await store.put(id, result());
-    assert.equal(scan.mock.callCount(), 1, 'hot writes must not enumerate the database');
-    restore();
-    t.mock.method(fs, 'open', busy);
-    syncBuiltinESMExports();
-    assert.equal(await store.getOutput(id, 3), null);
-    assert.equal(await store.getQualityReport(id), null);
-    assert.equal(await store.get(id), null);
-    await assert.rejects(store.putOutput(id, next), { code: 'EBUSY' });
-    restore();
-    const open = fs.open;
-    t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
-      const handle = await open(...args);
-      if (args[1] === 'r+') {
-        const write = handle.write.bind(handle);
-        t.mock.method(handle, 'write', (bytes: Buffer, offset: number, length: number, pos: number) =>
-          write(bytes, offset, Math.floor(length / 2), pos));
-      }
-      return handle;
-    });
-    syncBuiltinESMExports();
-    await assert.rejects(store.putOutput(id, next), /Short analysis page write/);
-    restore();
-    t.mock.method(fs, 'rename', busy);
-    syncBuiltinESMExports();
-    // Replacing a member compacts the current journal by atomic rename.
-    await assert.rejects(store.putOutput(id, summary), { code: 'EBUSY' });
-    restore();
-    assert.deepEqual(await store.getOutput(id, 3), summary);
-    assert.equal(await store.getOutput(id, 4), null);
-    assert.deepEqual(await store.getQualityReport(id), { complete: true });
-    assert.deepEqual(await store.get(id), result());
-    await store.putOutput(id, next);
-    assert.deepEqual(await store.getOutput(id, 4), next);
-    assert.deepEqual(await store.getOutput(id, 3), summary);
-    assert.equal((await fs.readdir(folder)).some(name => name.endsWith('.tmp')), false);
-  } finally { restore(); await fs.rm(folder, { recursive: true, force: true }); }
-});
-
-test('sequential summary and stream commits append only new records and survive a torn final write', async t => {
-  const { AnalysisStore } = await import('../../server/analysis/bitstream/store.ts');
-  const { default: fs } = await import('node:fs/promises');
-  const { syncBuiltinESMExports } = await import('node:module');
-  const { tmpdir } = await import('node:os'), { join } = await import('node:path');
-  const { createHash } = await import('node:crypto'), { productKey } = await import('../../shared/analysis/bitstream/products.ts');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'vp-append-'));
-  const store = new AnalysisStore(folder), base = summaryOf(result());
-  const id = createHash('sha256').update(productKey({ ...base.picture, au: 0 }, base.buildId, null, 'summary')).digest('hex');
-  const summary = (au: number) => ({ ...base, picture: { ...base.picture, au } });
-  const refs: import('../../server/analysis/bitstream/store.ts').StreamChunkRef[] = [];
-  const restore = () => { t.mock.restoreAll(); syncBuiltinESMExports(); };
-  try {
-    const swaps = t.mock.method(fs, 'rename'), opens = t.mock.method(fs, 'open');
-    syncBuiltinESMExports();
-    for (let au = 0; au < 32; au++) {
-      await store.putOutput(id, summary(au));
-      refs.push({ id, cursor: au + 1, au, gop: { startAu: 0, endAu: 32, configuration: 0, anchor: 'closed' } });
-      await store.putStreamPage(id, 0, refs, new Set());
-    }
-    assert.ok(swaps.mock.callCount() <= 4, 'two 32-member pages need at most two installs each, got ' + swaps.mock.callCount());
-    const loads = opens.mock.calls.filter(({ arguments: args }) => args[1] === 'r');
-    assert.ok(loads.length <= 2, 'a sequential page does not reread each committed prefix');
-    t.diagnostic('32 summary and 32 progress records. Full replacements ' + swaps.mock.callCount() + ', page reads ' + loads.length);
-    restore();
-    const restarted = new AnalysisStore(folder);
-    for (const au of [0, 1, 16, 31]) assert.deepEqual(await restarted.getOutput(id, au), summary(au));
-    assert.deepEqual(await restarted.streamPage(id, 0), refs);
-    for (const file of [store.productFile(id), store.streamPageFile(id, 0)]) {
-      const bytes = await fs.readFile(file);
-      await fs.truncate(file, bytes.length - 8);
-    }
-    assert.deepEqual(await restarted.getOutput(id, 30), summary(30));
-    assert.equal(await restarted.getOutput(id, 31), null, 'an incomplete append never publishes its member');
-    assert.deepEqual(await restarted.streamPage(id, 0), refs.slice(0, -1));
-    await restarted.putOutput(id, summary(31));
-    assert.deepEqual(await restarted.getOutput(id, 0), summary(0));
-    assert.deepEqual(await restarted.getOutput(id, 31), summary(31));
-    // A previous process may have compacted, replaced, or evicted a hot page.
-    await fs.unlink(store.productFile(id));
-    const other = new AnalysisStore(folder);
-    await other.putOutput(id, summary(1));
-    await restarted.putOutput(id, summary(2));
-    assert.deepEqual(await restarted.getOutput(id, 1), summary(1));
-    assert.deepEqual(await restarted.getOutput(id, 2), summary(2));
-    assert.equal(await restarted.getOutput(id, 0), null, 'a stale writer cannot resurrect evicted members');
-    const file = store.streamPageFile(id, 0), bytes = await fs.readFile(file);
-    bytes[bytes.indexOf(10) + 1] ^= 1;
-    await fs.writeFile(file, bytes);
-    await assert.rejects(restarted.streamPage(id, 0), /checksum/i, 'a bad committed link invalidates the page');
-  } finally { restore(); await fs.rm(folder, { recursive: true, force: true }); }
-});
-
 test('summary pages enforce complete namespace and checksum; block magic is unambiguous', async () => {
   const {AnalysisStore}=await import('../../server/analysis/bitstream/store.ts');const {mkdtemp,rm,readFile,writeFile}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {createHash}=await import('node:crypto');const {productKey}=await import('../../shared/analysis/bitstream/products.ts');
   const folder=await mkdtemp(join(tmpdir(),'analysis-products-'));try{
     const store=new AnalysisStore(folder),r=result(),summary=summaryOf(r),id=createHash('sha256').update(productKey({...r.picture,au:0},r.buildId,null,'summary')).digest('hex');
     await store.putOutput(id,summary);assert.deepEqual(await store.getOutput(id,3),summary);
     await store.putOutput(id,{...summary,picture:{...summary.picture,au:4}});
-    await store.putOutput(id, summary);
-    const original = JSON.parse(await readFile(store.productFile(id), 'utf8')), page = JSON.parse(original.payload);
-    assert.deepEqual(page.members.map((member: ReturnType<typeof summaryOf>) => member.picture.au), [3, 4], 'compaction preserves both members');
-    await writeFile(store.productFile(id), JSON.stringify(original));
-    assert.deepEqual(await store.getOutput(id, 3), summary, 'legacy compact envelopes without LF remain readable');
-    page.members[1].buildId = 'wrong';
-    original.payload = JSON.stringify(page);
-    original.checksum = createHash('sha256').update(original.payload).digest('hex');
-    await writeFile(store.productFile(id), JSON.stringify(original));
+    const original=JSON.parse(await readFile(store.productFile(id),'utf8')),page=JSON.parse(original.payload),members=page.members;members[1].buildId='wrong';original.payload=JSON.stringify(page);original.checksum=createHash('sha256').update(original.payload).digest('hex');await writeFile(store.productFile(id),JSON.stringify(original));
     assert.equal(await store.getOutput(id,3),null,'mixed page rejected even with valid checksum');
     const packed=packLegacy(r),blockId='c'.repeat(64);await store.putOutput(blockId,packed);const bytes=await readFile(store.productFile(blockId));assert.equal(bytes.readUInt32LE(0),0x31504156);assert.deepEqual(await store.getOutput(blockId),packed);
   }finally{await rm(folder,{recursive:true,force:true});}
 });
 
-test('service warms explicit summaries without workers, preserves exact blocks, and invalidates old build overlays', async t => {
+test('service warms explicit summaries without workers, preserves exact blocks, and invalidates old build overlays', async () => {
  const {BitstreamAnalysisService}=await import('../../src/analysis/bitstream/service.ts');const {makeDemandPlan}=await import('../../shared/analysis/bitstream/demand.ts');
  const previous={Worker:Object.getOwnPropertyDescriptor(globalThis,'Worker'),location:Object.getOwnPropertyDescriptor(globalThis,'location'),fetch:globalThis.fetch};
  let build='test',created=0;
@@ -483,18 +246,8 @@ test('service warms explicit summaries without workers, preserves exact blocks, 
  Object.defineProperty(globalThis,'Worker',{configurable:true,value:WorkerMock});Object.defineProperty(globalThis,'location',{configurable:true,value:{href:'http://localhost/'}});globalThis.fetch=async()=>new Response(JSON.stringify({buildId:build}),{headers:{'content-type':'application/json'}});
  const service=new BitstreamAnalysisService(()=>{}),source={info:{},bitstreamFile:new Blob(['x'])} as any,token={picture:r.picture,sourcePtsUs:100,normalizedMediaUs:0,geometry:{codedWidth:16,codedHeight:16,visibleRect:{x:0,y:0,width:16,height:16}}} as any,target={mode:'stream' as const,product:'summary' as const,sourceVersion:r.picture.sourceVersion,firstPtsUs:100,durationUs:100,window:{startUs:0,endUs:100,axis:'pts' as const}};
  try{
-  const unpack = t.mock.method(OwnedBlocks.prototype, 'legacy');
-  const view = await service.request(source, token, undefined, 'block-view');
-  const first = created;
-  assert.equal(view, service.cached(token));
-  assert.deepEqual([...view.blocks], r.blocks);
-  assert.equal(await service.request(source, token, undefined, 'block-view'), view);
-  assert.equal(unpack.mock.callCount(), 0, 'cold and warm overlays read packed blocks directly');
-  const exact = await service.request(source, token);
-  assert.deepEqual(structuredClone(exact).blocks, r.blocks);
-  exact.blocks[0].x++;
-  assert.deepEqual(view.blocks[0], r.blocks[0], 'mutable Agent results cannot change the overlay');
-  assert.equal(created, first, 'same precise frame reuses private packed blocks');
+  const exact=await service.request(source,token);assert.deepEqual(exact.blocks,r.blocks);assert.ok(service.cached(token));const first=created;
+  await service.request(source,token);assert.equal(created,first,'same precise frame reuses private packed blocks');
   await service.requestStream(source,target,'A');const afterCold=created;assert.ok(service.cached(token));
   await service.requestStream(source,target,'A');assert.equal(created,afterCold);assert.equal(service.state.cacheHit,true);assert.ok(service.cached(token),'summary warm must retain same-identity blocks');
   build='replacement';await service.requestStream(source,target,'A');assert.equal(created,afterCold+1);assert.equal(service.cached(token),null,'new current build cannot read old exact blocks');
@@ -647,25 +400,13 @@ test('remote cold and cached summary transport validates and publishes atomicall
     nalus: [{ offset: 0, size: 1, type: 5, temporalId: 0, layer: 0 }] }));
   const plan = makeDemandPlan([0, 1].map(au => ({ au, pts: 100 + au * 40000, dts: null, configuration: 0, offset: au, size: 1, key: au === 0 })), target, 'test');
   let mode = 'valid', downloads = 0;
-  const released: [string, string | null][] = [];
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     assert.equal(new URL(url).pathname.includes('/content/'),false,'analysis subresources are siblings of content');
-    if (init?.method === 'DELETE') {
-      released.push([url, new Headers(init.headers).get('content-type')]);
-      assert.equal(new Headers(init.headers).get('x-voidplayer-action'), 'bitstream-analysis');
-      return Response.json({ ok: true });
-    }
+    if (init?.method === 'DELETE') return Response.json({ ok: true });
     if (url.includes('capabilities')) return Response.json({ buildId: 'test' });
-    if (init?.method === 'POST') {
-      if (mode === 'proxy') return new Response('<h1>Unavailable</h1>', { status: 502 });
-      if (mode === 'invalid') return Response.json({ requestId: '..' });
-      return Response.json({ requestId: 'request' });
-    }
+    if (init?.method === 'POST') return Response.json({ requestId: 'request' });
     if (url.includes('/chunks/')) { downloads++; throw Error('unexpected picture download'); }
-    if (mode === 'poll-proxy') return new Response('<h1>Bad gateway</h1>', { status: 502 });
-    if (mode === 'poll-expired') return new Response(null, { status: 404 });
-    if (mode === 'poll-invalid') return new Response('not json');
     assert.equal(new URL(url).searchParams.get('pack'), 'summary');
     const batch = structuredClone(summaries);
     if (mode === 'build') batch[1].buildId = 'other';
@@ -688,21 +429,6 @@ test('remote cold and cached summary transport validates and publishes atomicall
       }
       service.dispose();
     }
-    const failures = {
-      proxy: /Server analysis unavailable \(502\)/,
-      invalid: /Invalid analysis request identifier/,
-      'poll-proxy': { code: 'internal-error', message: /Analysis status failed \(502\)/ },
-      'poll-expired': { code: 'cancelled', message: /Analysis lease expired/ },
-      'poll-invalid': /Invalid analysis status JSON/,
-    };
-    for (const [key, failure] of Object.entries(failures)) {
-      mode = key;
-      const service = new BitstreamAnalysisService(() => {});
-      try {
-        await assert.rejects(service.requestStream(source, target, 'A'), failure);
-      } finally { service.dispose(); }
-    }
-    assert.deepEqual(released, Array.from({ length: 8 }, () => ['http://localhost/api/bitstream-analysis/requests/request', null]));
     assert.equal(downloads, 0);
   } finally { globalThis.fetch = saved.fetch; if (saved.location) Object.defineProperty(globalThis, 'location', saved.location); else Reflect.deleteProperty(globalThis, 'location'); }
 });
@@ -833,20 +559,6 @@ test('Elecard prediction model derives exact intra directions, dual-tree chroma 
   idv.setInt16(16, -1, true); idv.setInt16(18, 0, true); idv.setInt16(20, 2, true); idv.setInt16(22, -4, true);
   idv.setInt8(24, 0); idv.setInt8(25, 0); interBytes[26] = 2; interBytes[27] = 1; interBytes[28] = 255;
   const interFrame = readInterFrame({ ...hevcInterBase, payload: interBytes.buffer });
-  const { predictionCoverage } = await import('../../src/ui/analysis/picture-overlay/prediction-canvas.ts');
-  const options = { plane: 'Y' as const, intraDirections: true, interTools: true, mvL0: false, mvL1: false, intraFrame, interFrame };
-  const rect = { x: 0.5, y: 0, width: 16, height: 8 };
-  for (const rotation of [0, 90, 180, 270]) {
-    const geometry = { rotation, visibleRect: { x: 0, y: 0, width: 16, height: 16 } };
-    assert.equal(predictionCoverage(options, geometry, rect, 1), null);
-    const covered = predictionCoverage(options, geometry, rect, 2)!;
-    assert.equal(covered({ x: 0, y: 0, width: 16, height: 8, mode: 'intra' }), true);
-    assert.equal(covered({ x: 0, y: 0, width: 16, height: 16, mode: 'intra' }), false);
-    assert.equal(covered({ x: 0, y: 0, width: 8, height: 16, mode: 'inter' }), true);
-    assert.equal(covered({ x: 0, y: 0, width: 16, height: 16, mode: 'skip' }), false);
-    const mvOnly = { ...options, intraDirections: false, interTools: false, mvL0: true };
-    assert.equal(predictionCoverage(mvOnly, geometry, rect, 2), null);
-  }
   const pu = interFrame.recordAt({ x: 4, y: 8 })!;
   assert.equal(interVisualCategory('hevc', pu), 'bi');
   const lines = describeInterRecord('hevc', pu);

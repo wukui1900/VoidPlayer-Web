@@ -1,10 +1,5 @@
 import { MediaOpenError } from '../io/media-errors.ts';
-
-/** A declared combination outside this migration stage. Corruption, IO,
- * clocks, cancellation and resource failures never use this classification. */
-export class TsCombinationNotMigrated extends MediaOpenError {
-  constructor(reason: string) { super('container', `JS TS: ${reason}`); }
-}
+import { TsCombinationNotMigrated } from './ts-packet-source.ts';
 
 /** Product admission supplements the shared demuxer with stable, bounded PSI
  * evidence. No payload, AU or codec parsing is implemented here. */

@@ -1,6 +1,6 @@
 import { needsNativeFrameResource } from '../policy/frame-resources.ts';
 import { sharePixelFrame } from './pixel-frame.ts';
-import type { ColorMode } from '../policy/color-mode.ts';
+import { getColorMode } from '../policy/color-mode.ts';
 import type { DecodedFrame } from '../contract.ts';
 import { resolveYuvColor, validateYuv } from '../../../shared/color/yuv-color.ts';
 
@@ -13,11 +13,10 @@ export function createYuvBufferPool(){
 }
 /** Read the resource's existing planes, never request an RGB conversion or
  * switch decoder. Async work stays inside the media source's backpressure. */
-export async function prepareYuvFrame(frame: DecodedFrame,
-  pool?: ReturnType<typeof createYuvBufferPool>, preserveNativeSample = false, mode: ColorMode | null = null): Promise<DecodedFrame> {
+export async function prepareYuvFrame(frame: DecodedFrame, pool?:ReturnType<typeof createYuvBufferPool>, preserveNativeSample=false): Promise<DecodedFrame> {
   // Browser-managed color must also survive WebGPU failure and mode-switch
   // preparation, which runs before the previous GPU surfaces are replaced.
-  if (mode === 'browser' || mode === null && needsNativeFrameResource()) return frame;
+  if(getColorMode()==='browser'||needsNativeFrameResource())return frame;
   if(frame.kind!=='video-sample' || !frame.sample) return frame;
   const d=frame.description;
   const fallback=(reason:string) => { d.colorFallback=reason; return frame; };

@@ -25,12 +25,3 @@ export type CacheEntry = {
     updatedAt: number;
     previewUrl?: string;
 };
-
-export interface CachePage {
-  entries: CacheEntry[];
-  nextOffset: number | null;
-  count: number;
-  bytes: number;
-  limitBytes: number;
-  epoch: number;
-}

@@ -7,7 +7,6 @@ import { attachCachedTrackMetadata } from '../indexing/cached-track-metadata-cli
 import { WorkerRpc } from '../workers/worker-rpc.ts';
 import { attachCachedContainerAudio } from '../audio/cached-audio-client.ts';
 import type { PacketCommands, PacketInitResult } from '../workers/worker-protocol.ts';
-import { withFrameAccess } from '../source-view.ts';
 import { prepareYuvFrame, createYuvBufferPool } from './yuv-frame.ts';
 import { createVerifiedFrameHandoff } from './verified-frame-handoff.ts';
 import { updateMediaInfo } from '../state.ts';
@@ -23,12 +22,14 @@ import type { PacketInput } from '../../../shared/media/containers/flv-demux.ts'
 import type { PreparedFlv } from './flv-engine.ts';
 import type { PacketFrame } from './flv-decoder.ts';
 import { contextLog } from '../../logging/log.ts';
+import { getColorMode } from '../policy/color-mode.ts';
 import type { ColorMode, ReferenceDecode } from '../../../shared/color/decode-policy-types.ts';
-import { isHdrTransfer } from '../../../shared/color/hdr-policy.ts';
+import { hdrTransfer } from '../../../shared/color/hdr-policy.ts';
 import { resolveYuvColor } from '../../../shared/color/yuv-color.ts';
 import type { MediaInfo } from '../../../shared/media/types.ts';
 import type { AnalysisAxis, AnalysisCapability, AnalysisQuery, AnalysisRank, AnalysisResult, AnalysisSample } from '../../../shared/analysis/metadata/types.ts';
 
+const isHdrTransfer = (transfer: string | null | undefined) => hdrTransfer(transfer) !== null;
 
 export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat, input: PacketInput, meta: MediaMeta, deps: FallbackDeps & { forceWasm?: boolean; sourceVersion?: string; preparedTs?: {rpc:WorkerRpc<PacketCommands>; session:string; hasDts:boolean} } = {}): Promise<MediaSource> {
   loadAborted(deps.signal);
@@ -92,14 +93,12 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
         init = await rpc.call('init', { input, glueURL, wasmBinary: deps.wasmBinary,
           forceWasm: container === 'flv' || !!deps.forceWasm, threads: startupThreads(glueURL),
           ...(jsPackets?{container,persistent:true,sourceVersion:deps.sourceVersion!,preparedTsSession:rpc===deps.preparedTs?.rpc?deps.preparedTs?.session:undefined}:{container,prepared:restore}) }, [],
-          container === 'flv' && fallbackCoreVariant(glueURL) === 'multi-thread' ? 10000 : libraryPlayback ? 120000 : 60000, libraryPlayback || jsPackets,
-          // Only FLV has already completed its separate IO/prepare phase.
-          container === 'flv' ? 'decode' : undefined);
+          container === 'flv' && fallbackCoreVariant(glueURL) === 'multi-thread' ? 10000 : libraryPlayback ? 120000 : 60000, libraryPlayback || jsPackets);
         selected = glueURL;
       } catch (error) {
         rpc.terminate(); rpc = undefined; failure = error;
         loadAborted(deps.signal);
-        if (!(error instanceof MediaOpenError) || error.stage !== 'decode') throw error;
+        if (error instanceof MediaOpenError && error.stage !== 'decode') throw error;
         if (glueURL === single) break;
         contextLog().warn('media', '压缩包解码器初始化失败，尝试下一个 core', {
           coreVariant: fallbackCoreVariant(glueURL),
@@ -118,14 +117,11 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
     const info: MediaInfo = { id: jsPackets?deps.sourceVersion!:randomUUID(), name: meta.name, size: meta.size, lastModified: meta.lastModified,
       indexState: 'complete', indexKind: (container==='ts'||container==='matroska')?'packet-locators':'packet-offsets', seekStrategy: 'packet-anchor',
       ...details, ...(init.decoder === 'ffmpeg-wasm' ? { coreVariant: fallbackCoreVariant(selected) } : {}) };
-    let presentationMode: ColorMode = deps.rawNative ? 'reference' : deps.nativeColorMode ?? 'browser';
+    let presentationMode: ColorMode = deps.rawNative ? 'reference' : deps.nativeColorMode ?? (getColorMode() === 'reference' ? 'reference' : 'browser');
     let nativeWitnessReadback = false;
     let verifiedNativeYuv: MediaSource | undefined;
-    const deactivateVerifiedNativeYuv = () => {
-      const adapter = verifiedNativeYuv;
-      verifiedNativeYuv = undefined;
-      adapter?.dispose();
-    };
+    let activateVerifiedNativeYuv = (_adapter: MediaSource) => {};
+    let deactivateVerifiedNativeYuv = () => {};
     const selectedThreads = threadsFor(selected);
     contextLog().info('media', `${container.toUpperCase()} 已载入`, { name: meta.name, codec: init.codec, decoder: init.decoder, packets: times.length, io: 'file' in input ? 'blob-chunks' : 'http-range',timelineSource:init.timelineSource,indexWarning:init.indexWarning,hardwareAcceleration:init.hardwareAcceleration, coreVariant: info.coreVariant, requestedThreads: init.decoder === 'ffmpeg-wasm' ? decodeThreadsForCodec(selectedThreads, init.codec) : undefined,
       requestedFrameContexts: init.decoder === 'ffmpeg-wasm' && init.codec === 'vvc'
@@ -207,7 +203,7 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
         close() { if (closed) return; closed = true; sample?.close(); if (!disposed && pixels) spare = pixels.buffer as ArrayBuffer; },
       } satisfies DecodedFrame);
       const rawForWitness = nativeWitnessReadback || verifiedNativeYuv !== undefined;
-      const decoded = rawForWitness || presentationMode === 'browser' ? rawFrame : await prepareYuvFrame(rawFrame, yuvPool, deps.preserveNativeSample, presentationMode);
+      const decoded = rawForWitness || presentationMode === 'browser' ? rawFrame : await prepareYuvFrame(rawFrame, yuvPool, deps.preserveNativeSample);
       if (disposed) { decoded.close(); throw new Error('媒体已释放。'); }
       if (!rawForWitness && presentationMode === 'reference' && (decoded.kind !== 'yuv' || !resolveYuvColor(decoded.description).supported)) {
         const hdr = isHdrTransfer(decoded.description.color.transfer) || isHdrTransfer(info.color?.transfer);
@@ -296,20 +292,13 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
       if (kind === 'native') delete info.coreVariant;
       return result;
     };
-    const preferNative = async () => {
-      try { await setDecoder('native'); }
-      catch (error) {
-        if (!(error instanceof MediaOpenError) || error.stage !== 'decode') throw error;
-        // The worker has kept the prior software decoder and shared index.
-      }
-    };
     const reconfigureColorMode = async (mode: ColorMode, decode: ReferenceDecode, signal?: AbortSignal) => {
       if (disposed) throw new Error('媒体已释放。');
       loadAborted(signal);
       verifiedFrame.clear();
       const previousMode = presentationMode;
       const validateFirst = async () => {
-        const frame = await selectedSource.frameAt(0);
+        const frame = await source.frameAt(0);
         try {
           loadAborted(signal);
           if (disposed) throw new Error('媒体已释放。');
@@ -322,16 +311,13 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
         holdReservation();
         if (decode.decoder === 'software' && info.decoder === 'webcodecs') await setDecoder('software');
         if (decode.decoder === 'hardware' && info.decoder === 'ffmpeg-wasm') {
-          await preferNative();
+          try { await setDecoder('native'); } catch { /* Browser decoding may not be available; keep the shared software decoder. */ }
         }
         if (decode.decoder === 'hardware' && info.decoder === 'webcodecs') {
           let witness: DecodedFrame | undefined, candidate: MediaSource | undefined, probe: DecodedFrame | undefined;
           try {
-            // This temporary decoder produces one frame. Use the single-core
-            // candidate without changing the selected playback fallback.
-            // An explicit custom glue URL remains the sole candidate.
             const raw = await activeRpc.call('reference-witness', {
-              glueURL: single, wasmBinary: deps.wasmBinary, threads: threadsFor(single),
+              glueURL: selected, wasmBinary: deps.wasmBinary, threads: threadsFor(selected),
             }, [], 60000);
             witness = await toDecodedFrame(raw);
             const { nativeYuvSource, verifyNativeWitness } = await import('./native-yuv-source.ts');
@@ -342,21 +328,14 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
             nativeWitnessReadback = true;
             candidate = nativeYuvSource(source, decode.depth, witness.description.yuv?.chromaLocation ?? null, false);
             probe = await candidate.frameAt(0);
-            loadAborted(signal);
-            if (disposed) throw new Error('媒体已释放。');
             verifyNativeWitness(probe, witness);
-            verifiedFrame.offer(probe);
-            probe = undefined;
-            verifiedNativeYuv = candidate;
+            activateVerifiedNativeYuv(candidate);
             candidate = undefined;
           } catch (error) {
             probe?.close(); probe = undefined;
             candidate?.dispose(); candidate = undefined;
-            if (signal?.aborted || !(error instanceof MediaOpenError) || error.stage !== 'decode') {
-              presentationMode = previousMode;
-              loadAborted(signal);
-              throw error;
-            }
+            if (signal?.aborted || error instanceof DOMException && error.name === 'AbortError') { presentationMode = previousMode; throw error; }
+            loadAborted(signal);
             contextLog().warn('media', '硬件首帧核验失败，复用共享容器索引并切换软件解码器', {
               error: error instanceof Error ? error.message : String(error),
             });
@@ -367,13 +346,13 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
           }
         }
         presentationMode = 'reference';
-        try { if (!verifiedNativeYuv) await validateFirst(); }
+        try { await validateFirst(); }
         catch (error) { presentationMode = previousMode; throw error; }
         if (info.decoder === 'webcodecs') releaseReservation();
       } else {
         deactivateVerifiedNativeYuv();
         if (info.decoder === 'ffmpeg-wasm') {
-          await preferNative();
+          try { await setDecoder('native'); } catch { /* Keep the decoder if WebCodecs cannot be restored. */ }
         }
         presentationMode = 'browser';
         try { await validateFirst(); }
@@ -404,7 +383,7 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
       reconfigureColorMode,
       async admitReference(depth) {
         await reconfigureColorMode('reference', { decoder: info.decoder === 'webcodecs' ? 'hardware' : 'software', depth: depth as ReferenceDecode['depth'] }, deps.signal);
-        return selectedSource;
+        return source;
       },
       ...(container === 'flv' ? {
         bitstreamIndexIdentity: FLV_MEDIA_INDEX_IDENTITY,
@@ -490,7 +469,7 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
       },
       async frameAt(pts) {
         await ensureIndexed(pts);
-        const frame = await extract(pts);
+        const frame = verifiedFrame.take(pts) ?? await extract(pts);
         if (!frame) throw new MediaOpenError('decode','没有可显示帧。');
         return frame;
       },
@@ -525,20 +504,30 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
       },
       dispose() { if (!disposed) { verifiedFrame.clear(); stopMetadata(); stopAudio(); deactivateVerifiedNativeYuv(); disposed = true; yuvPool.dispose(); wakeIndex(); activeRpc.onIndexProgress = undefined; activeRpc.onIndexWaiting = undefined; clearTimeout(backgroundTimer); source.onInfoChange = undefined; source.onCachedAudio = undefined; activeRpc.onCachedAudio = undefined; spare = undefined; releaseReservation(); activeRpc.terminate(); } },
     };
+    const baseFrameAt=source.frameAt.bind(source),baseFramesAfter=source.framesAfter.bind(source),baseFramesFrom=source.framesFrom.bind(source),baseFramesFollowing=source.framesFollowing?.bind(source);
+    activateVerifiedNativeYuv=adapter=>{
+      verifiedNativeYuv=adapter;
+      source.frameAt=adapter.frameAt.bind(adapter);
+      source.framesAfter=adapter.framesAfter.bind(adapter);
+      source.framesFrom=adapter.framesFrom.bind(adapter);
+      source.framesFollowing=adapter.framesFollowing?.bind(adapter) ?? baseFramesFollowing;
+    };
+    deactivateVerifiedNativeYuv=()=>{
+      const adapter=verifiedNativeYuv;
+      if(!adapter)return;
+      verifiedNativeYuv=undefined;
+      source.frameAt=baseFrameAt;
+      source.framesAfter=baseFramesAfter;
+      source.framesFrom=baseFramesFrom;
+      source.framesFollowing=baseFramesFollowing;
+      adapter.dispose();
+    };
     const stopMetadata = attachCachedTrackMetadata(source, (offset, length) => activeRpc.requestCachedBytes(offset, length), trackMetadata);
     activeRpc.onCachedAudio = (generation, batch) => { if (!disposed) source.onCachedAudio?.(generation, batch); };
     if (container === 'mp4'||container==='matroska'||container==='ts') stopAudio = attachCachedContainerAudio(source,
       (offset, length) => activeRpc.requestCachedBytes(offset, length),
       enabled => { if (!disposed) activeRpc.setCachedAudioObservation(0, enabled); },
-      ptsUs => activeRpc.requestCachedWindows(undefined, ptsUs), () => activeRpc.connectPacketAudio());
-    // Keep the raw decoder as the witness adapter's input. Callers retain a
-    // stable outer view when a later color transaction changes the active reader.
-    const selectedSource = withFrameAccess(source, {
-      async frameAt(pts) { return verifiedFrame.take(pts) ?? (verifiedNativeYuv ?? source).frameAt(pts); },
-      framesAfter: (pts, count) => (verifiedNativeYuv ?? source).framesAfter(pts, count),
-      framesFrom: pts => (verifiedNativeYuv ?? source).framesFrom(pts),
-      framesFollowing: pts => (verifiedNativeYuv ?? source).framesFollowing!(pts),
-    });
-    return selectedSource;
+      () => activeRpc.requestCachedWindows());
+    return source;
   } catch (error) { releaseReservation(); rpc?.terminate(); throw error; }
 }

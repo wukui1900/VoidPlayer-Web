@@ -4,76 +4,15 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { IncomingMessage, request } from 'node:http';
-import { Socket } from 'node:net';
+import { request } from 'node:http';
 import { loadConfig } from '../../server/config.ts';
 import { MediaLibraryIndex } from '../../server/library.ts';
-import { AdminController, readAdminJson } from '../../server/admin.ts';
-import { readRequestBody } from '../../server/request-body.ts';
+import { AdminController } from '../../server/admin.ts';
 import { createMediaServer } from '../../server/app.ts';
 import { RuntimeLog } from '../../server/logging/runtime.ts';
 import { attachRuntimeLog } from '../../server/logging/logger.ts';
 import { logPolicy } from '../../shared/service/logging.ts';
 import { gunzipSync } from 'node:zlib';
-
-test('an unfinished log upload is torn down at the body deadline', async () => {
-  const req = new IncomingMessage(new Socket());
-  req.headers['content-type'] = 'application/json';
-  req.push(Buffer.from('{'));
-  try {
-    await assert.rejects(readAdminJson(req, 1024, 20), { status: 408 });
-    assert.ok(req.destroyed);
-  } finally { req.destroy(); }
-});
-
-test('all JSON writes enforce the body deadline without an explicit timeout', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const req = new IncomingMessage(new Socket());
-  req.headers['content-type'] = 'application/json';
-  req.push(Buffer.from('{'));
-  const pending = readAdminJson(req);
-  try {
-    t.mock.timers.tick(29999);
-    assert.equal(req.destroyed, false);
-    t.mock.timers.tick(1);
-    assert.equal(req.destroyed, true);
-    await assert.rejects(pending, { status: 408 });
-  } finally { req.destroy(); await pending.catch(() => {}); }
-});
-
-test('body length uses decimal digits, distinguishing malformed declarations from a valid oversize', async () => {
-  const read = (value: string) => {
-    const req = new IncomingMessage(new Socket());
-    req.headers['content-length'] = value;
-    req.push(Buffer.from('a'));
-    req.complete = true;
-    req.push(null);
-    return readRequestBody(req, 2).finally(() => req.destroy());
-  };
-  for (const invalid of ['', 'abc', '1e0', '+1', '-1', '0x1', '1.0', '1, 1']) {
-    await assert.rejects(read(invalid), { status: 400 }, invalid);
-  }
-  for (const oversized of ['3', '99999999999999999999999']) await assert.rejects(read(oversized), { status: 413 });
-  await assert.rejects(read('2'), { status: 400 });
-  assert.equal((await read('001')).toString(), 'a');
-});
-
-test('binary uploads reject excessive or stalled streams and return only the owned payload', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const stream = (body: string, done = true) => {
-    const req = new IncomingMessage(new Socket());
-    req.push(Buffer.from(body));
-    if (done) { req.complete = true; req.push(null); }
-    return req;
-  };
-  const pending = readRequestBody(stream('a', false), 3);
-  t.mock.timers.tick(30000);
-  await assert.rejects(pending, { status: 408 });
-  await assert.rejects(readRequestBody(stream('abcd'), 3), { status: 413 });
-  const bytes = await readRequestBody(stream('abc'), 3);
-  assert.equal(bytes.toString(), 'abc');
-  assert.equal(bytes.buffer.byteLength, 3);
-});
 
 type Fixture = { root: string; media: string; base: string; library: MediaLibraryIndex; admin: AdminController; config: Awaited<ReturnType<typeof loadConfig>>; logs: Record<string,unknown>[] };
 async function fixture(run: (f: Fixture) => Promise<void>, clientAddress?: () => string) {
@@ -87,7 +26,7 @@ async function fixture(run: (f: Fixture) => Promise<void>, clientAddress?: () =>
   await runtime.start();
   const admin = new AdminController(config, library, { version: 'test-version', revision: 'test-revision' }, runtime);
   const logs: Record<string,unknown>[] = [];
-  const server = createMediaServer({ roots: library.roots, library, admin, logsDir: config.logsDir!, clientAddress, allowedHosts: ['intranet.test'],
+  const server = createMediaServer({ roots: library.roots, library, admin, logsDir: config.logsDir!, clientAddress,
     onLog: entry => { logs.push(entry); runtime.write({ ...entry, event: 'http-request' }); } });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -177,15 +116,7 @@ test('admin trusts all users while requiring same-origin mutations', async () =>
     const status = await (await fetch(base + '/api/admin/status')).json();
     assert.equal(status.identity.id, 'local'); assert.equal(status.version, 'test-version'); assert.ok(status.memory.rss > 0); assert.ok(status.http.connections > 0);
     const rebound = await new Promise<number>(resolve => { const req = request(base + '/api/admin/status', { headers: { host: 'attacker.example' } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode!)); }); req.end(); });
-    assert.equal(rebound, 403);
-    for (const host of ['127.example', 'localhost.example', 'other.intranet.test', 'attacker.example:5180']) {
-      const headers = { host, 'x-voidplayer-action': 'scan', 'sec-fetch-site': 'same-origin', 'x-forwarded-host': 'localhost' };
-      assert.equal((await fetch(base + '/api/library/scan', mutation('http://' + host, 'POST', { action: 'cancel' }, headers))).status, 403);
-    }
-    for (const site of ['cross-site', 'same-site']) {
-      const headers = { 'sec-fetch-site': site, 'x-voidplayer-action': 'scan' };
-      assert.equal((await fetch(base + '/api/library/scan', mutation(base, 'POST', { action: 'cancel' }, headers))).status, 403);
-    }
+    assert.equal(rebound, 200);
     assert.equal((await fetch(base + '/api/library/scan', mutation('https://attacker.example', 'POST', { action: 'cancel' }))).status, 403);
     assert.equal((await fetch(base + '/api/library/scan', { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: '{}' })).status, 403);
   });

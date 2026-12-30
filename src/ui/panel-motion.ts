@@ -1,11 +1,10 @@
 import type { Panel } from './workspace-state.ts';
-import { cssDurationMs } from './css-time.ts';
 
 const layoutTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 export function animatePanelLayout(workspace:HTMLElement) {
   clearTimeout(layoutTimers.get(workspace));
   workspace.classList.add('panel-motion');
-  const ms = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : cssDurationMs(getComputedStyle(workspace).getPropertyValue('--panel-motion-duration'));
+  const ms = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Number.parseFloat(getComputedStyle(workspace).getPropertyValue('--panel-motion-duration'));
   const timer = setTimeout(()=>workspace.classList.remove('panel-motion'),ms);
   layoutTimers.set(workspace,timer); return timer;
 }
@@ -16,7 +15,7 @@ export function installPanelMotion(workspace: HTMLElement, signal: AbortSignal) 
   const timers = new Map<Panel, ReturnType<typeof setTimeout>>();
   let layoutTimer: ReturnType<typeof setTimeout> | undefined;
   const duration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 :
-    cssDurationMs(getComputedStyle(workspace).getPropertyValue('--panel-motion-duration'));
+    Number.parseFloat(getComputedStyle(workspace).getPropertyValue('--panel-motion-duration'));
   function set(panel: Panel, open: boolean) {
     if (states.get(panel) === open) return;
     states.set(panel, open);

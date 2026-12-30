@@ -1,6 +1,6 @@
 import { createMiddleFilename } from './middle-filename.ts';
 import { localOnly } from '../services/build-profile.ts';
-import { onLanguageChange, formatBytes, formatRecentDate, t, msg } from '../i18n.ts';
+import { onLanguageChange, formatRecentDate, t, msg } from '../i18n.ts';
 import type { LibraryPage, LibraryRoot } from '../services/library.ts';
 import type { SourceItem } from './source-catalog.ts';
 import { icon } from './icons.ts';
@@ -13,9 +13,10 @@ export type LibraryFileView = {
   tooltip: string; label?: string; blocked?: boolean; removeDisabled?: boolean; readOnly?: boolean; needsReselect?: boolean;
   open(): void; remove?(): void;
 };
+export const sizeText = (n: number) => n >= 2 ** 40 ? `${(n / 2 ** 40).toFixed(1)} TB` : n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${(n / 2 ** 20).toFixed(1)} MB`;
 export const storageText = (root?: LibraryRoot) => root?.state === 'offline' ? t(msg('sources.storageOffline', '存储离线'))
   : root?.availableBytes != null && root.totalBytes != null
-    ? t(msg('sources.storageSpace', '{available} 可用 / 共 {total}'), { available: formatBytes(root.availableBytes), total: formatBytes(root.totalBytes) })
+    ? t(msg('sources.storageSpace', '{available} 可用 / 共 {total}'), { available: sizeText(root.availableBytes), total: sizeText(root.totalBytes) })
     : t(msg('sources.storageSpaceUnavailable', '空间信息不可用'));
 const text = (tag: string, value: string, className = '') => {
   const el = document.createElement(tag); el.textContent = value; el.className = className; return el;
@@ -51,8 +52,8 @@ function renderStorage(meta: Element, root?: LibraryRoot) {
     available = text('span','','source-storage-available'); total = text('span','','source-storage-total');
     meta.replaceChildren(available,document.createTextNode(' '),total);
   }
-  const free = t(msg('sources.storageAvailable','{available} 可用'),{available:formatBytes(root.availableBytes!)});
-  const capacity = t(msg('sources.storageTotal','/ 共 {total}'),{total:formatBytes(root.totalBytes!)});
+  const free = t(msg('sources.storageAvailable','{available} 可用'),{available:sizeText(root.availableBytes!)});
+  const capacity = t(msg('sources.storageTotal','/ 共 {total}'),{total:sizeText(root.totalBytes!)});
   if (available.textContent !== free) available.textContent = free;
   if (total.textContent !== capacity) total.textContent = capacity;
 }
@@ -107,14 +108,7 @@ export function createLibraryFileRow(item: SourceItem, state: LibraryFileView) {
     for (const slot of slots) { const badge = text('span', slot, `slot slot-${slot}`); badge.setAttribute('aria-hidden', 'true'); badges.append(badge); }
     if (state.home) status.append(badges); else size.append(badges);
   }
-  size.prepend(text('span', formatBytes(item.size), 'source-size-value'));
-  if (!localOnly && item.library?.version && item.library.state !== 'pending') {
-    const count = text('span', '', 'source-annotation-count');
-    count.dataset.annotationSource = item.library.id + '.' + item.library.version;
-    count.innerHTML = icon('note');
-    count.append(text('span', ''));
-    size.querySelector('.source-size-value')!.after(count);
-  }
+  size.prepend(text('span', sizeText(item.size), 'source-size-value'));
   status.prepend(size);
   if (originText.textContent) size.after(originText);
   const time = openedTime(item.openedAt, state.home);
@@ -122,35 +116,25 @@ export function createLibraryFileRow(item: SourceItem, state: LibraryFileView) {
   titleLine.append(name);
   name.dataset.tooltip = row.dataset.tooltip;
   info.append(titleLine, status);
-  row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', item.name);
+  row.setAttribute('aria-label', state.label ?? (used ? t(msg('sources.alreadyInViewName', '已在视图中：{name}'), { name: item.name })
+    : loading ? t(msg('sources.loadingName', '正在载入：{name}'), { name: item.name })
+    : item.library || item.file ? t(msg('sources.addToViewName', '添加到视图：{name}'), { name: item.name })
+    : t(msg('sources.reselectName', '重新选择 {name}'), { name: item.name })));
+  const blocked = state.blocked ?? (!!loading || !!pending || !!offline || !!item.libraryId && !item.library);
+  row.setAttribute('aria-disabled', String(!used && blocked));
   open.dataset.tooltip = row.dataset.tooltip;
-  if (open instanceof HTMLButtonElement) {
-    const blocked = state.blocked ?? (!!loading || !!pending || !!offline || !!item.libraryId && !item.library);
-    open.setAttribute('aria-label', state.label ?? (used ? t(msg('sources.alreadyInViewName', '已在视图中：{name}'), { name: item.name })
-      : loading ? t(msg('sources.loadingName', '正在载入：{name}'), { name: item.name })
-      : item.library || item.file ? t(msg('sources.addToViewName', '添加到视图：{name}'), { name: item.name })
-      : t(msg('sources.reselectName', '重新选择 {name}'), { name: item.name })));
-    open.setAttribute('aria-disabled', String(used || blocked));
-    row.onclick = () => {
-      if (open.getAttribute('aria-disabled') !== 'true') state.open();
-    };
-  }
+  open.setAttribute('aria-label', row.getAttribute('aria-label')!); open.setAttribute('aria-disabled', String(used || blocked));
+  row.onclick = () => { if (row.getAttribute('aria-disabled') !== 'true') state.open(); };
   open.append(info); row.append(open);
   if (used) {
     const remove = createIconButton({glyph:'close', label:t(msg('sources.takeOffName', '下屏：{name}'), {name:item.name}), className:'source-remove remove-track'});
     remove.setAttribute('aria-disabled', String(!!state.removeDisabled));
-    remove.onclick = event => {
-      event.stopPropagation();
-      if (remove.getAttribute('aria-disabled') !== 'true') state.remove?.();
-    };
-    row.append(remove);
+    remove.onclick = event => {event.stopPropagation(); state.remove?.();}; row.append(remove);
   }
   row.dataset.sourceKey = item.key;
   if (item.library?.rootId) {
     row.dataset.rootId=item.library.rootId; row.dataset.libraryPath=item.library.name;
     row.dataset.libraryKind='file'; row.dataset.libraryVersion=item.library.version;
-    row.dataset.libraryState = offline ? 'offline' : item.library.state ?? 'ready';
   }
   return row;
 }
@@ -199,7 +183,7 @@ export function installLibraryListing(list: HTMLElement, options: {
     for (const folder of folders) {
       const storage = page?.roots.find(root => root.id === folder.rootId)?.storage;
       reuse(`folder:${folder.rootId}/${folder.path}`, JSON.stringify([folder,storage]), () => {
-        const row = document.createElement('button'); row.type = 'button'; row.className = 'source-row library-folder';
+        const row = document.createElement('button'); row.className = 'source-row library-folder';
         const glyph = text('span', '', 'source-thumb library-folder-icon'); glyph.innerHTML = icon('open');
         const info = text('span', '', 'source-info');
         info.append(text('span', folder.name, 'filename'));
@@ -278,14 +262,12 @@ export function librarySurfaceShell(footer = '') {
 }
 
 export function patchLibraryRow(row: HTMLElement, fresh: HTMLElement) {
-  const attrs = ['aria-label', 'title', 'data-tooltip'];
+  const attrs = ['aria-label', 'title', 'data-tooltip', 'aria-disabled'];
   for (const attr of attrs) if (fresh.hasAttribute(attr)) row.setAttribute(attr, fresh.getAttribute(attr)!);
   const remove = row.querySelector('.source-remove'), translatedRemove = fresh.querySelector('.source-remove');
   if (remove && translatedRemove) remove.setAttribute('aria-label', translatedRemove.getAttribute('aria-label')!);
-  const opener = row.querySelector('.source-open'), translatedOpener = fresh.querySelector('.source-open');
-  if (opener && translatedOpener) for (const attr of attrs) {
-    if (translatedOpener.hasAttribute(attr)) opener.setAttribute(attr, translatedOpener.getAttribute(attr)!);
-  }
+  const opener = row.querySelector('.source-open');
+  if (opener && fresh.querySelector('.source-open')) for (const attr of ['aria-label','data-tooltip']) opener.setAttribute(attr, fresh.querySelector('.source-open')!.getAttribute(attr)!);
   for (const selector of ['.source-meta:not(.source-meta-columns)', '.source-meta-origin', '.source-meta-time', '.source-size-value', '.filename']) {
     const translated = fresh.querySelectorAll<HTMLElement>(selector);
     row.querySelectorAll<HTMLElement>(selector).forEach((node,index) => {

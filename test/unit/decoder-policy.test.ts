@@ -43,76 +43,6 @@ test('FLV capability rejection records both preferences without claiming hardwar
   assert.deepEqual(events.map(e => [e.hardwareAcceleration, e.supported, e.codedWidth]), [['prefer-hardware', false, 3840], ['no-preference', false, 3840]]);
 });
 
-test('an unsupported WebCodecs flush is a decoder failure while an unclassified error stays unclassified', async t => {
-  const { nativeFlvDecoder } = await import('../../src/media/decoding/flv-decoder.ts');
-  const { MediaOpenError } = await import('../../shared/media/io/media-errors.ts');
-  let failure: Error = new DOMException('unsupported configuration', 'OperationError');
-  class Decoder {
-    static async isConfigSupported(config: VideoDecoderConfig) { return { supported: true, config }; }
-    configure() {}
-    async flush() { throw failure; }
-    close() {}
-  }
-  const saved = Object.getOwnPropertyDescriptor(globalThis, 'VideoDecoder');
-  Object.defineProperty(globalThis, 'VideoDecoder', { configurable: true, value: Decoder });
-  t.after(() => { if (saved) Object.defineProperty(globalThis, 'VideoDecoder', saved); else Reflect.deleteProperty(globalThis, 'VideoDecoder'); });
-  const decoder = await nativeFlvDecoder({ codec: 'hevc', description: hevcDescription(), packets: [], order: [], firstPts: 0,
-    duration: 0, durations: [] }, { codec: 'hvc1.2.4.L153.B0', codedWidth: 3840, codedHeight: 2160 });
-  assert.ok(decoder);
-  try {
-    await assert.rejects(decoder.drain(), e => e instanceof MediaOpenError && e.stage === 'decode' && e.cause === failure);
-    failure = new TypeError('decoder defect');
-    await assert.rejects(decoder.drain(), e => e === failure);
-  } finally { decoder.close(); }
-});
-
-test('WebCodecs reports typed reset, reconfiguration and submit failures without converting reader or programming errors', async t => {
-  const { nativeFlvDecoder } = await import('../../src/media/decoding/flv-decoder.ts');
-  const { PacketTimeline } = await import('../../src/media/decoding/packet-timeline.ts');
-  const { MediaOpenError } = await import('../../shared/media/io/media-errors.ts');
-  let at = '', failure: Error = new DOMException('unsupported packet', 'OperationError');
-  class Decoder {
-    static async isConfigSupported(config: VideoDecoderConfig) {
-      if (at === 'probe') throw failure;
-      return { supported: true, config };
-    }
-    configure() { if (at === 'configure') throw failure; }
-    reset() { if (at === 'reset') throw failure; }
-    decode() { throw failure; }
-    close() {}
-  }
-  for (const [name, value] of [['VideoDecoder', Decoder], ['EncodedVideoChunk', class {}]] as const) {
-    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { if (saved) Object.defineProperty(globalThis, name, saved); else Reflect.deleteProperty(globalThis, name); });
-  }
-  const packet = { offset: 0, size: 1, pts: 0, dts: 0, key: true };
-  const config = { codec: 'vp8' as const, description: new Uint8Array() };
-  const index = { ...config, packets: [packet], order: [0], firstPts: 0, duration: 40000, durations: [40000] };
-  const decoder = (await nativeFlvDecoder(index))!;
-  const isCodec = (error: unknown) => error instanceof MediaOpenError && error.stage === 'decode' && error.cause === failure;
-  try {
-    at = 'reset';
-    assert.throws(() => decoder.reset(), isCodec);
-    at = 'configure';
-    await assert.rejects(decoder.reconfigure!(config), isCodec);
-    at = 'probe';
-    await assert.rejects(decoder.reconfigure!(config), isCodec);
-    at = 'decode';
-    await assert.rejects(decoder.send(Uint8Array.of(1), packet), isCodec);
-    assert.equal(decoder.snapshot?.().outstanding, 0);
-    const timeline = new PacketTimeline(index, decoder, async () => Uint8Array.of(1));
-    await assert.rejects(timeline.at(0), e => e instanceof MediaOpenError && e.stage === 'decode');
-    failure = new TypeError('bug in a decoder wrapper');
-    await assert.rejects(decoder.send(Uint8Array.of(1), packet), e => e === failure);
-    for (const name of ['OperationError', 'DataError', 'NotSupportedError']) {
-      const cause = new DOMException('reader failed', name);
-      const reading = new PacketTimeline(index, decoder, async () => { throw cause; });
-      await assert.rejects(reading.at(0), e => e instanceof Error && !(e instanceof MediaOpenError) && e.cause === cause);
-    }
-  } finally { decoder.close(); }
-});
-
 test('opaque native output remains WebCodecs through receive without allocation or cloning', async t => {
   const { nativeFlvDecoder } = await import('../../src/media/decoding/flv-decoder.ts');
   let output!: (frame: VideoFrame) => void;
@@ -151,7 +81,6 @@ test('4K opaque batches drain with backpressure and no skipped packet after defe
   const { nativeFlvDecoder } = await import('../../src/media/decoding/flv-decoder.ts');
   const { PacketTimeline } = await import('../../src/media/decoding/packet-timeline.ts');
   let closeCount = 0, submitted = 0;
-  const timers = t.mock.method(globalThis, 'setTimeout');
   class Chunk { timestamp: number; constructor(init: EncodedVideoChunkInit) { this.timestamp = init.timestamp; } }
   class Decoder {
     state = 'configured'; decodeQueueSize = 0; pending: Chunk[] = [];
@@ -191,8 +120,6 @@ test('4K opaque batches drain with backpressure and no skipped packet after defe
     assert.equal(await timeline.next(1580000), null);
     assert.equal(submitted, 80); assert.equal(decoder.snapshot!().peakFrames, 8);
     assert.equal(closeCount, 80);
-    assert.equal(timers.mock.calls.filter(call => call.arguments[1] === 0).length, 0,
-      'a decoder accepting each bounded batch should not require a timer tick for every packet');
   } finally { timeline.close(); }
 });
 

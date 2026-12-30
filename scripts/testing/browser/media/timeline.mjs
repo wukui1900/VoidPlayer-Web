@@ -1,4 +1,3 @@
-import { settleAppearance } from '../../browser-contracts.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { observeTimelineProgress } from '../../../timeline-progress.mjs';
@@ -8,7 +7,7 @@ await withBrowserFixture({ caseName: 'timeline', engine: name, pageOptions: {"vi
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await ready();
  // bootstrap.ts 以动态 import 加载 main.ts，window.voidPlayer 不再同步可得。
-
+ 
  await page.evaluate(async()=>{const tool=n=>window.voidPlayer.tools.find(t=>t.name===n);const lib=await tool('list_library').execute({});for(const [slot,name] of [['A','av1_10s_1920x1080.webm'],['B','ffv1_yuv444p10le.mkv']])await tool('load_library_item').execute({slot,id:lib.entries.find(e=>e.name===name).id});});
  // load_library_item 是异步的：必须等两条轨道都解码完成、索引 complete 后再读
  // durationUs 与 #timeline 的 max。否则会读到部分时长（例如只到 33 ms），
@@ -132,42 +131,6 @@ const errors=[];page.on('pageerror',e=>errors.push(e.message));
  };
  await assertDurationAlignment();
  assert.deepEqual(await page.locator('.subtrack-row').evaluateAll(rows => rows.map(row => row.dataset.trackDrag)), ['A', 'B']);
- // This FFV1 fixture has presentation starts at 0, 33, 67 and 100 ms. The
- // second increment rules out a fixed 33 ms or rounded frame-rate estimate.
- const offsetB = page.locator('.subtrack-row[data-track-drag="B"] .track-offset');
- await seek(0);
- const peer = await page.evaluate(() => window.voidPlayer.getState().tracks[0].frame);
- const checkOffset = async (us, focused = true) => {
-   await page.waitForFunction(({ us, focused }) => {
-     const input = document.querySelector('.subtrack-row[data-track-drag="B"] .track-offset');
-     const state = window.voidPlayer.getState();
-     return !state.busy && state.tracks[1].offsetUs === us && input.value === (us / 1000) + ' ms'
-       && input.getAttribute('aria-busy') !== 'true' && (document.activeElement === input) === focused;
-   }, { us, focused }, { timeout: 7000 });
-   const state = await page.evaluate(() => window.voidPlayer.getState());
-   assert.equal(state.positionUs, 0);
-   assert.deepEqual(state.tracks[0].frame, peer, 'the other track never moves while adjusting B');
-   assert.equal(state.tracks[1].frame.ptsUs, Math.abs(us));
- };
- await offsetB.focus();
- await page.keyboard.press('ArrowRight');
- await checkOffset(-33000);
- await page.keyboard.press('ArrowRight');
- await checkOffset(-67000);
- await page.keyboard.press('ArrowLeft');
- await checkOffset(-33000);
- await page.keyboard.press('Escape');
- await checkOffset(0, false);
- await offsetB.focus();
- await page.keyboard.press('ArrowRight');
- await page.keyboard.press('ArrowRight');
- await page.keyboard.press('Enter');
- await checkOffset(-67000, false);
- await offsetB.fill('-33 ms');
- await page.keyboard.press('ArrowLeft');
- await checkOffset(0);
- await offsetB.blur();
- await checkOffset(0, false);
  const controls = await page.locator('.subtrack-row').evaluateAll(rows => rows.map(row => {
    const box = selector => row.querySelector(selector).getBoundingClientRect();
    const name = box('.subtrack-label'), audio = box('.track-audio'), eye = box('.track-visibility'), offset = box('.track-offset');
@@ -180,7 +143,7 @@ const errors=[];page.on('pageerror',e=>errors.push(e.message));
  assert.equal(await page.locator('.marks-empty').isVisible(),false,'collapsed empty annotations have no placeholder');
  await page.locator('#toggle-marks').click();assert.equal(await page.locator('.marks-empty').isVisible(),true);
  assert.equal(await page.locator('.marks-empty .icon').count(),0);
- await settleAppearance(page);
+ await page.waitForTimeout(250);
  // a9ea458 用整行的 .annotation-strip 取代了可调宽的 .subtrack-tools rail，后者已按现行
  // 契约删除（check-mark-cards-browser 断言该选择器必须不存在）。展开后标注条应与轨道列
  // 同左边界同宽、位于轨道列下方，而不是缩回 rail 宽度。
@@ -276,7 +239,7 @@ const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.waitForFunction(()=>window.voidPlayer.getState().playing);
  const observation=await page.evaluate(observeTimelineProgress,{max,afterEndUs:2100000});
  const motion=observation.samples;
-
+ 
  await writeFile(artifact(`timeline-${name}.json`),JSON.stringify(observation,null,2)+'\n');
  console.log(`Timeline throughput (informational): ${observation.distinctPositions} positions over ${Math.round(observation.elapsedMs)} ms, ${observation.sampleCount} animation-frame observations`);
  await page.keyboard.press('Space');

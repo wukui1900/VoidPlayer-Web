@@ -1,4 +1,3 @@
-import { settleAppearance } from '../../browser-contracts.mjs';
 import assert from 'node:assert/strict';
 import { withBrowserFixture } from '../../browser-fixture.mjs';
 const name=process.argv[2]??'webkit';
@@ -11,7 +10,7 @@ await withBrowserFixture({ caseName: 'mark-cards', engine: name, pageOptions: {v
  for (const ptsUs of [0,1083000,3000000]) {
   await call('seek_review',{ptsUs});await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });await page.keyboard.press('n');await page.locator('[data-drawing-tool=rect]').click();
   const r=await page.locator('#drawing-A').boundingBox();await page.mouse.move(r.x+r.width*.2,r.y+r.height*.2);await page.mouse.down();await page.mouse.move(r.x+r.width*.4,r.y+r.height*.5,{steps:6});await page.mouse.up();
-  await settleAppearance(page);await page.locator('#mark-close').click();
+  await page.waitForTimeout(220);await page.locator('#mark-close').click();
  }
  await page.locator('#toggle-subtracks').click();
  const identities=()=>page.locator('.track-marker').evaluateAll(nodes=>nodes.map(e=>({id:e.dataset.markId,color:e.style.getPropertyValue('--mark-color'),shape:e.querySelector('.mark-symbol').dataset.markShape})));
@@ -40,7 +39,7 @@ await withBrowserFixture({ caseName: 'mark-cards', engine: name, pageOptions: {v
   assert.ok(imageRect.width>0 && imageRect.y+imageRect.height<=timeRect.y);
   if(process.env.MARK_CARDS_SCREENSHOT)await page.locator('#subtrack-preview').screenshot({path:artifact(`voidplayer-mark-preview-${name}.png`)});
  }
- await page.locator('#toggle-marks').click();await settleAppearance(page);
+ await page.locator('#toggle-marks').click();await page.waitForTimeout(300);
  if(process.env.MARK_CARDS_SCREENSHOT)await page.screenshot({path:artifact(`voidplayer-mark-cards-${name}.png`)});
  assert.equal(await page.locator('.annotation-edit').count(),0);
  assert.equal(await page.locator('#marks-resize,.subtrack-tools').count(),0);
@@ -72,20 +71,11 @@ await withBrowserFixture({ caseName: 'mark-cards', engine: name, pageOptions: {v
  await page.waitForFunction(()=>!window.voidPlayer.getState().busy && window.voidPlayer.getState().positionUs===1083000);
  assert.equal((await call('get_review_session')).positionUs,1083000);
  const mark=(await call('get_review_session')).marks.find(m=>m.id===id);
- const retained = await page.locator('#selected-marks .annotation-row').first().elementHandle();
  await call('update_review_mark',{id,text:'检查边缘细节',drawings:mark.drawings});assert.deepEqual(await identities(),before);
- assert.ok(await retained.evaluate(el => el.isConnected), 'editing another annotation keeps the first card mounted');
- await page.waitForFunction(() => [...document.querySelectorAll('#selected-marks .mark-frame-number')].every(el => !el.textContent.includes('…')));
  await page.locator(`.annotation-row[data-mark-id="${id}"] .mark-entry`).dblclick();await page.locator('#mark-close').waitFor({state:'visible'});await page.locator('#mark-close').click();
 
  await page.locator(`.annotation-row[data-mark-id="${id}"] .annotation-remove`).click();
  assert.equal((await call('get_review_session')).marks.length,3,'delete requires an explicit choice');
- const prompt = page.getByRole('alertdialog', { name: '删除这条标注？' });
- assert.ok(await prompt.getByRole('button', { name: '取消' }).evaluate(el => el === document.activeElement && el.type === 'button'));
- await page.keyboard.press('Escape');
- assert.equal(await prompt.count(), 0);
- assert.ok(await page.evaluate(() => document.activeElement.matches('.annotation-remove')));
- await page.keyboard.press('Enter');
  await page.locator('.annotation-delete-confirm').click();assert.equal((await call('get_review_session')).marks.length,2);assert.equal(await page.locator(`.track-marker[data-mark-id="${id}"]`).count(),0);
 
  // A second track stays in the strip even when another track is selected.

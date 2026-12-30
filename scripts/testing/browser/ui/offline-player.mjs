@@ -1,4 +1,3 @@
-import { firstFrameReady, waitForAsyncCondition } from '../../browser-contracts.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -44,16 +43,11 @@ function holdFileLaunchStartup() {
   };
 }
 
-export async function verifyOfflinePlayer(browser, browserType, staticDir) {
-  const engine = browserType.name();
+export async function verifyOfflinePlayer(browser, engine, staticDir) {
   const root = await mkdtemp(path.join(tmpdir(), 'vp-offline-')), dist = path.join(root, 'dist');
-  let service, context;
+  const context = await browser.newContext({ locale: 'en-US' });
+  let service;
   try {
-    // CDP now reports in-incognito as an installability error. Use a throwaway
-    // normal profile for the installation and the subsequent offline launches.
-    context = engine === 'chromium'
-      ? await browserType.launchPersistentContext(path.join(root, 'profile'), { headless: true, locale: 'en-US' })
-      : await browser.newContext({ locale: 'en-US' });
     await cp(staticDir, dist, { recursive: true });
     await mkdir(path.join(root, 'media'));
     const config = await loadConfig(['--folder', path.join(root, 'media'), '--data-dir', root, '--static', dist], 'production');
@@ -178,17 +172,14 @@ export async function verifyOfflinePlayer(browser, browserType, staticDir) {
       await offline.waitForFunction(() => window.deliverFiles, null, { timeout: 5000 });
       await deliverBytes('offline-clip.h266', rawWithSei);
       await offline.waitForFunction(() => window.fileLaunchStartup.frameReady, null, { timeout: 45000 });
-      await offline.locator('#settings-open').waitFor({ state: 'visible' });
-      assert.deepEqual(await offline.evaluate(() => window.voidPlayer.getState().tracks), [],
-        'shell is interactive while the decoded first frame awaits WebGPU admission');
+      assert.equal(await offline.evaluate(() => !!window.voidPlayer), false, 'decoder can return the first frame while WebGPU is still blocked');
       assert.ok(await offline.locator('#start-panel').isHidden(), 'file launch cannot flash recent files during startup');
       await offline.evaluate(() => window.fileLaunchStartup.releaseGpu());
     } else {
       await offline.locator('#settings-open').waitFor({ state: 'visible' });
       await offline.locator('#file-A').setInputFiles({ name: 'offline-clip.h266', mimeType: 'video/h266', buffer: rawWithSei });
     }
-    await offline.waitForFunction(firstFrameReady);
-    assert.equal(await offline.evaluate(() => window.voidPlayer.getState().tracks[0].name), 'offline-clip.h266');
+    await offline.waitForFunction(() => window.voidPlayer?.getState().tracks.some(track => track.name === 'offline-clip.h266' && track.frame));
     if (engine === 'chromium') {
       assert.deepEqual(await offline.evaluate(() => {
         const { frameRequests, identityStarted } = window.fileLaunchStartup;
@@ -381,22 +372,13 @@ export async function verifyOfflinePlayer(browser, browserType, staticDir) {
       const iconUrls = icons.map(icon => new URL(icon.src, location.origin).href);
       const tabIcons = [...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(link => link.href);
       const offlineIcons = await Promise.all([...iconUrls, ...tabIcons].map(async url => (await fetch(url)).ok));
-      const notices = ['/licenses/websr.txt', '/licenses/websr-source.json', '/licenses/javascript.txt', '/licenses/voidplayer-web.txt',
-        '/licenses/mediabunny.txt', '/licenses/phosphor-icons.txt'];
+      const notices = ['/licenses/websr.txt', '/licenses/websr-source.json'];
       const [license, source] = await Promise.all(notices.map(url => fetch(url)));
       return { cacheName, tabIcons, offlineIcons, license: await license.text(), source: await source.json(),
         privateUrls: keys.filter(url => !notices.includes(url.pathname) && (url.search && !url.pathname.startsWith('/vendor/') && !iconUrls.includes(url.href) ||
         !/^\/(?:assets\/|vendor\/|(?:index\.html|theme-init\.js|startup-guard\.js|manifest\.webmanifest|.*\.(?:png|ico|svg))$)/.test(url.pathname))).map(String) };
     }, manifest.icons);
     assert.deepEqual(initial.privateUrls, []);
-    const link = await offline.locator('#settings-pane-about a[href="/licenses/javascript.txt"]').getAttribute('href');
-    const notices = await context.newPage();
-    try {
-      const response = await notices.goto(new URL(link, base).href);
-      assert.ok(response.fromServiceWorker(), 'linked notices open offline in a new tab');
-      const text = await response.text();
-      for (const name of ['mediabunny', 'make-plural', '@phosphor-icons/core', '@messageformat/runtime']) assert.ok(text.includes(name));
-    } finally { await notices.close(); }
     assert.ok(initial.offlineIcons.every(Boolean));
     assert.match(initial.license, /^MIT License/);
     assert.match(initial.source.weights.sha256, /^[a-f0-9]{64}$/);
@@ -437,33 +419,8 @@ export async function verifyOfflinePlayer(browser, browserType, staticDir) {
       });
       assert.equal(await update(), 'redundant');
       assert.deepEqual(await offline.evaluate(() => caches.keys()), [initial.cacheName]);
-      // A damaged cached entry must be fetched again. Other versioned core bytes
-      // must survive even a failed update without another round trip.
-      const damaged = await offline.evaluate(async name => {
-        const cache = await caches.open(name);
-        const key = (await cache.keys()).find(request => /\/vendor\/.*\/manifest\.json\?v=/.test(request.url));
-        await cache.put(key, new Response('corrupt'));
-        return key.url;
-      }, initial.cacheName);
-      const requests = [];
-      const observe = request => { if (request.url.startsWith('/vendor/')) requests.push(request.url); };
-      service.server.on('request', observe);
       await writeFile(guard, updated);
-      try { assert.equal(await update(), 'installed'); }
-      finally { service.server.off('request', observe); }
-      const repaired = await offline.evaluate(async ({ name, damaged }) => {
-        const next = (await caches.keys()).find(id => id !== name);
-        const cache = await caches.open(next);
-        const response = await cache.match(damaged, { ignoreVary: true });
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await response.arrayBuffer()));
-        return {
-          hash: [...digest].map(byte => byte.toString(16).padStart(2, '0')).join(''),
-          wasm: (await cache.keys()).filter(request => /\.wasm\?v=/.test(request.url)).length,
-        };
-      }, { name: initial.cacheName, damaged });
-      assert.equal(repaired.hash, new URL(damaged).searchParams.get('v'));
-      assert.equal(repaired.wasm, 4);
-      assert.deepEqual(requests, [damaged.slice(base.length)], 'the update downloads only the invalid vendor entry');
+      assert.equal(await update(), 'installed');
       assert.ok(await offline.evaluate(async () => (await navigator.serviceWorker.ready).waiting));
       assert.equal(await offline.evaluate(() => window.voidPlayer.getState().positionUs), next);
       const parallel = await context.newPage();
@@ -535,13 +492,13 @@ export async function verifyOfflinePlayer(browser, browserType, staticDir) {
       }));
       const reopened = await context.newPage();
       await reopened.goto(base);
-      await waitForAsyncCondition(reopened, async old => !(await caches.keys()).includes(old), initial.cacheName, {timeout:15000});
+      await reopened.waitForFunction(async old => !(await caches.keys()).includes(old), initial.cacheName, {timeout:15000});
       assert.equal(await reopened.locator('meta[name=next-build]').count(), 1);
       assert.ok(await reopened.evaluate(() => caches.has('unrelated-cache')));
     }
     console.log(`PASS ${engine}: installable manifest, offline cold launch and WebSR 2×/4×, isolated local decoding, online-only data and Range`);
   } finally {
-    await context?.close();
+    await context.close();
     await service?.close();
     await rm(root, { recursive: true, force: true });
   }

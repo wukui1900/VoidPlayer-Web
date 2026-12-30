@@ -1,3 +1,4 @@
+import type { SessionResources } from '../session/resources.ts';
 // Synchronous first-frame offer. Runs inside the session load commit while the
 // playback frame is still open, so it must stay allocation-light: validation,
 // dedupe, budget checks and one independent resource reference. Heavy work
@@ -12,10 +13,7 @@ import type { DecodedFrame } from '../media/contract.ts';
 export type { OfferResult };
 
 export interface FirstFrameContext {
-  resources?: {
-    reserve(kind: 'derived', bytes: number): (() => void) | null;
-    cancelOnPressure(cancel: () => void): () => void;
-  };
+  resources?: SessionResources;
   /** Versioned local history key. */
   cacheKey: string;
   /** Session source generation isolating rebuilt instances. */

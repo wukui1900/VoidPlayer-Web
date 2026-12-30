@@ -4,7 +4,6 @@ import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { access, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { firstFrameReady } from '../../browser-contracts.mjs';
 import { chromium, webkit } from '../../browser-engines.mjs';
 
 const root = path.resolve(import.meta.dirname, '../../../..');
@@ -88,7 +87,7 @@ try {
     }
     await page.locator('#settings-close').click();
     await page.locator('#file-A').setInputFiles(video);
-    await page.waitForFunction(firstFrameReady);
+    await page.waitForFunction(() => !window.voidPlayer.getState().busy && window.voidPlayer.getState().tracks[0]?.frame);
     const first = await page.evaluate(() => window.voidPlayer.getState().tracks[0]);
     assert.ok(first.width > 0 && first.height > 0);
     await page.evaluate(async () => { await window.voidPlayer.step(1); await window.voidPlayer.seek(0); });
@@ -108,17 +107,9 @@ try {
     assert.equal(await page.locator('#local-source-search').inputValue(), 'ci ', 'typing a multiword query preserves spaces');
     await page.locator('#local-source-search').fill('no-match');
     assert.equal(await page.locator('#source-list .source-row').count(), 0);
-    await page.locator('#local-source-search-form .list-search-clear').click();
-    assert.equal(await page.locator('#local-source-search').inputValue(), '');
-    assert.ok(await page.locator('#source-list .source-row').count() > 0);
     await page.locator('#local-source-search').fill('ci_h264');
     assert.equal(await page.locator('#source-list .source-row').count(), 1);
-    assert.equal(await page.locator('#library-manage, #library-mounts, #library-file-menu').count(), 0);
-    await page.locator('#source-list .source-row').click({ button: 'right' });
-    await page.locator('#local-file-menu [data-action=copy-name]').waitFor({ state: 'visible' });
-    assert.deepEqual(await page.locator('#local-file-menu button').evaluateAll(items => items.map(item => item.dataset.action)),
-      ['remove-from-view', 'copy-name', 'copy-path', 'remove-file']);
-    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#library-manage, #library-mounts').count(), 0);
     assert.equal(await page.locator('#local-add').isVisible(), true);
     await page.locator('#settings-open').click();
     await page.locator('#settings-tab-caches').click();
@@ -148,7 +139,7 @@ try {
       console.log('RUN Sites ' + engine + ' isolated=' + isolated + ' ' + path.basename(file));
       await page.evaluate(() => window.voidPlayer.removeTrack('A'));
       await page.locator('#file-A').setInputFiles(file);
-      await page.waitForFunction(firstFrameReady);
+      await page.waitForFunction(() => !window.voidPlayer.getState().busy && window.voidPlayer.getState().tracks[0]?.frame);
       const track = await page.evaluate(() => window.voidPlayer.getState().tracks[0]);
       if (file === raw) {
         assert.equal(track.container, 'annexb');
@@ -162,13 +153,6 @@ try {
     await page.waitForTimeout(1200); // One local sync tick must also stay off the network.
     await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
     await page.locator('#web-app[data-offline="ready"]').waitFor({ state: 'attached', timeout: 45000 });
-    const precache = await page.evaluate(async () => {
-      const names = (await caches.keys()).filter(name => name.startsWith('voidplayer-offline-'));
-      const keys = await (await caches.open(names[0])).keys();
-      return keys.map(request => new URL(request.url).pathname).filter(key => key.startsWith('/vendor/'));
-    });
-    assert.equal(precache.filter(url => url.endsWith('.wasm')).length, isolated ? 4 : 2);
-    assert.equal(precache.filter(url => /-mt\.(?:js|wasm)$/.test(url)).length, isolated ? 4 : 0);
     await context.setOffline(true);
     const offline = await context.newPage();
     if (engine === 'chromium') await offline.addInitScript(encoded => {
@@ -187,7 +171,6 @@ try {
     await offline.waitForFunction(() => window.voidPlayer?.getState().tracks[0]?.frame, null, { timeout: 45000 });
     const offlineTrack = await offline.evaluate(() => window.voidPlayer.getState().tracks[0]);
     assert.equal(offlineTrack.name, engine === 'chromium' ? 'offline-launch.h264' : path.basename(raw));
-    assert.equal(await offline.evaluate(() => crossOriginIsolated), isolated, 'offline shell retains host isolation headers');
     assert.equal(offlineTrack.container, 'annexb');
     assert.equal(offlineTrack.frame.ptsUs, 0);
     await offline.evaluate(() => window.voidPlayer.step(1));

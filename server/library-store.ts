@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { exclusiveFileLock, openIndexDatabase } from './sqlite.ts';
+import { openIndexDatabase } from './sqlite.ts';
 import type { IndexDatabase } from './sqlite.ts';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -33,9 +33,14 @@ export function normalizeRoots(roots: MediaRoot[]): RootRecord[] {
   return normalized;
 }
 export interface StoredMedia { id: string; root_id: string; path: string; size: number; modified: number; version: string; fingerprint: string; state: string; generation: number; observed_at: number }
+// A separate SQLite transaction is a crash-released OS file lock. It avoids
+// stale PID files and never blocks readers of the actual metadata database.
 export function lockDatabase(file: string): () => void {
   if (file === ':memory:') return () => {};
-  return exclusiveFileLock(file + '.lock', cause => new Error('另一个实例正在使用媒体索引，请使用不同的数据目录。', { cause }));
+  const lock = openIndexDatabase(file + '.lock');
+  try { lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;'); }
+  catch (error) { lock.close(); if (/locked|busy/i.test((error as Error).message)) throw new Error('另一个实例正在使用媒体索引，请使用不同的数据目录。'); throw error; }
+  return () => { try { lock.exec('ROLLBACK'); } finally { lock.close(); } };
 }
 export class LibraryStore {
   readonly db: IndexDatabase;
@@ -74,8 +79,6 @@ export class LibraryStore {
         CREATE INDEX IF NOT EXISTS library_directory_unchecked ON library_directory_checks(next_check_at,root_id,path) WHERE checked_at IS NULL;
         CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, root_id TEXT NOT NULL REFERENCES roots(id), path TEXT NOT NULL, parent TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, version TEXT NOT NULL, fingerprint TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, generation INTEGER NOT NULL, observed_at INTEGER NOT NULL, UNIQUE(root_id,path));
         CREATE INDEX IF NOT EXISTS media_parent ON media(root_id,parent,path);
-        CREATE INDEX IF NOT EXISTS media_browse_order ON media(root_id,parent,path COLLATE NOCASE,path) WHERE state!='missing';
-        CREATE INDEX IF NOT EXISTS directory_browse_order ON directories(root_id,parent,name COLLATE NOCASE,path) WHERE path!='';
         CREATE INDEX IF NOT EXISTS media_pending ON media(root_id,parent,observed_at) WHERE state='pending';
         ${addFingerprint ? "ALTER TABLE media ADD COLUMN fingerprint TEXT NOT NULL DEFAULT '';" : ''}
         UPDATE media SET fingerprint=version WHERE fingerprint='';

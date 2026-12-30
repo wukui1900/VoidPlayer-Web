@@ -4,7 +4,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createGzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { FileAccess, retryBusyFile } from '../file-access.ts';
 import { logFiles } from './files.ts';
 import { RequestHistory } from './request-history.ts';
 import { lockDatabase } from '../library-store.ts';
@@ -37,9 +36,7 @@ export class RuntimeLog {
   private unlock?: () => void;
   private rescan = false;
   private io: Promise<unknown> = Promise.resolve();
-  private access = new FileAccess();
-  private history = new RequestHistory(this.access);
-  private historyQueue: Promise<void> = Promise.resolve();
+  private history = new RequestHistory();
   private queries = 0;
   private exclusive<T>(work: () => Promise<T>) {
     const result = this.io.then(work);
@@ -50,35 +47,21 @@ export class RuntimeLog {
     if (this.closed) return Promise.reject(Error('Runtime log storage is closing'));
     if (this.queries >= 8) return Promise.reject(Error('Runtime log storage is busy'));
     this.queries++;
-    const result = this.historyQueue.then(async () => {
-      for (let attempt = 0; ; attempt++) {
-        // Only take the segment names and committed lengths under the writer lock.
-        const files = await this.exclusive(() => this.snapshot());
-        try {
-          await retryBusyFile(() => this.history.sync(files));
-          return this.history.page(page, pageSize);
-        } catch (error) {
-          // The writer can seal or evict a segment between snapshot and open.
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt >= 2) throw error;
-        }
-      }
+    return this.exclusive(async () => {
+      const files = [];
+      for await (const file of logFiles(this.directory, name => owned.test(name) && !name.endsWith('.tmp'))) files.push(file);
+      // If sealing stopped between rename and unlink, index the sealed copy once.
+      const sealed = new Set(files.filter(file => file.name.endsWith('.gz')).map(file => file.name.slice(0, -3)));
+      await this.history.sync(files.filter(file => !sealed.has(file.name)));
+      return this.history.page(page, pageSize);
     }).finally(() => { this.queries--; });
-    this.historyQueue = result.then(() => {}, () => {});
-    return result;
-  }
-  private async snapshot() {
-    const files = [];
-    for await (const file of logFiles(this.directory, name => owned.test(name) && !name.endsWith('.tmp'))) files.push(file);
-    // If sealing stopped between rename and unlink, index the sealed copy once.
-    const sealed = new Set(files.filter(file => file.name.endsWith('.gz')).map(file => file.name.slice(0, -3)));
-    return files.filter(file => !sealed.has(file.name));
   }
   constructor(directory: string, policy: RuntimeLogPolicy) { this.directory = directory; this.policy = policy; }
   async start() {
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     this.unlock = lockDatabase(path.join(this.directory, 'writer'));
     try {
-      for await (const file of logFiles(this.directory, name => owned.test(name) && name.endsWith('.tmp'))) await this.remove(file.file);
+      for await (const file of logFiles(this.directory, name => owned.test(name) && name.endsWith('.tmp'))) await fs.unlink(file.file);
       await this.prune();
       // A crash may leave a complete or partial JSONL segment. Preserve its bytes.
       for await (const file of logFiles(this.directory, name => owned.test(name) && name.endsWith('.jsonl'))) await this.compress(file.file);
@@ -163,9 +146,6 @@ export class RuntimeLog {
     }
     await this.compress(file);
   }
-  private remove(file: string) {
-    return this.access.run(file, () => retryBusyFile(() => fs.unlink(file)));
-  }
   private async compress(file: string) {
     const temporary = file + '.gz.tmp';
     try {
@@ -178,8 +158,8 @@ export class RuntimeLog {
       await pipeline(createReadStream(file), gzip, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
       const target = await fs.open(temporary, 'r+');
       try { await target.sync(); } finally { await target.close(); }
-      await retryBusyFile(() => fs.rename(temporary, file + '.gz'));
-      await this.remove(file);
+      await fs.rename(temporary, file + '.gz');
+      await fs.unlink(file);
     } finally { await fs.rm(temporary, { force: true }); }
     await this.prune();
   }
@@ -189,14 +169,14 @@ export class RuntimeLog {
     const cutoff = Date.now() - this.policy.days * 86400000;
     for await (const file of logFiles(this.directory, name => owned.test(name))) {
       const protectedFile = file.file === this.active || file.file === preserve;
-      if (!protectedFile && Number(owned.exec(file.name)![2]) < cutoff) { await this.remove(file.file); continue; }
+      if (!protectedFile && Number(owned.exec(file.name)![2]) < cutoff) { await fs.unlink(file.file); continue; }
       bytes += file.stat.size; files++;
       if (!protectedFile) candidates.push(file);
     }
     candidates.sort((a, b) => a.name.localeCompare(b.name));
     for (const file of candidates) {
       if (bytes + reserve <= this.policy.maxBytes && files < MAX_FILES) break;
-      await this.remove(file.file); bytes -= file.stat.size; files--;
+      await fs.unlink(file.file); bytes -= file.stat.size; files--;
     }
     this.bytes = bytes; this.files = files;
     if (bytes + reserve > this.policy.maxBytes) throw Error('Runtime log storage quota exceeded');
@@ -206,7 +186,6 @@ export class RuntimeLog {
     return this.closing ??= (async () => {
       this.closed = true; clearInterval(this.timer);
       await this.flush();
-      await this.historyQueue;
       await this.io;
       try { await this.seal(); await this.prune(); } catch (error) { this.fail(error); throw error; }
       finally { try { await this.history.close(); } finally { this.unlock?.(); this.unlock = undefined; } }

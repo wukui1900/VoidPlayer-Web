@@ -1,44 +1,44 @@
-import { copyPresentedToken, loadSnapshot, MediaSnapshots } from './session/snapshots.ts';
-import { sameData } from '../shared/utils/values.ts';
-import { captureConfiguration, SessionConfiguration } from './session/configuration.ts';
-import type { AnalysisResult as BlockAnalysis, PresentedFrameToken, ReadonlyAnalysisResult } from '../shared/analysis/bitstream/contract.ts';
-import type { PredictionProduct } from '../shared/analysis/bitstream/predictions.ts';
-import type { AnalysisPredictions } from '../shared/analysis/bitstream/products.ts';
+import {SessionConfiguration} from './session/configuration.ts';
+import type { PresentedFrameToken } from '../shared/analysis/bitstream/contract.ts';
 import type { BitstreamAnalysisService, DeepAnalysisState } from './analysis/bitstream/service.ts';
 import { AnalysisFailure } from '../shared/analysis/bitstream/failure.ts';
 import { BitstreamSessionCoordinator, trackSourceVersion } from './session/bitstream-analysis.ts';
 import { OpportunisticAudio } from './media/audio/opportunistic-audio.ts';
 import { mediaDiagnostic } from '../shared/media/io/media-errors.ts';
 import type { MediaDiagnostic } from '../shared/media/io/media-errors.ts';
+import { getPresentationChannel, setPresentationChannel } from './presentation/presentation-channel.ts';
 import { SessionResources } from './session/resources.ts';
+import { schedulePresentationTick } from './presentation/presentation-tick.ts';
+import { getColorMode, getReferenceDecode } from './media/policy/color-mode.ts';
+import { wasmThreadMode } from './media/policy/wasm-threads.ts';
 import { type ReferenceDecode, type ColorMode, type DecodeConfiguration } from '../shared/color/decode-policy-types.ts';
-import { defaultColorOutput } from '../shared/color/color-output.ts';
+import { getColorOutput, defaultColorOutput } from '../shared/color/color-output.ts';
 import type { ColorOutput } from '../shared/color/color-output.ts';
-import type { AnnotationDocument } from '../shared/review/annotation-record.ts';
-import { recordPresentedFrame, updateMediaInfo } from './media/state.ts';
-import { adjacentOffsetFrame } from './session/track-offset.ts';
-import { IncomingMedia } from './session/incoming-media.ts';
+import type { AnnotationDocument } from '../shared/review/annotation-record.ts';import {recordPresentedFrame,updateMediaInfo} from './media/state.ts';
 import type { MediaLoadStatus, MediaOpenProgress } from './media/progress.ts';
 import { abortableLoad } from '../shared/media/io/media-abort.ts';
 import { parseWorkspace, workspaceUrl } from '../shared/review/workspace-file.ts';
 import type { ComparisonConditions, WorkspaceFile } from '../shared/review/workspace-file.ts';
 import { Viewport } from '../shared/presentation/viewport.ts';
 import { SLOTS } from '../shared/review/model.ts';
-import { SessionAnnotations } from './session/annotations.ts';
+import { applyMarkEdit, buildMark, mergeStoredMarks } from '../shared/review/marks.ts';
 import { getTrackAnalysisCapabilities, locateTrackAnalysisSample, queryTrackAnalysis, rankTrackAnalysisFrame, resolveTrackAnalysisSeek } from './session/metadata-analysis.ts';
-import { currentColorEvidence, currentComparisonConditions, isSameColorConfiguration, persistColorConfiguration } from './session/color.ts';
+import { currentColorEvidence, currentComparisonConditions, isSameColorConfiguration, persistColorConfiguration, validateColorTransition } from './session/color.ts';
 import { offerSessionThumbnail } from './session/thumbnail.ts';
-import type { DecoderPressure } from './session/playback.ts';
-import { PlaybackCoordinator, type Track } from './session/playback-coordinator.ts';
+import { decoderPressureKind, type DecoderPressure, FrameQueue, PlaybackMeasurements, PlaybackStarvationMonitor, VvcGrowthPolicy, vvcInputLimited } from './session/playback.ts';
 import { planBackwardStep, planForwardStep, slotValue, timeUs } from '../shared/review/model.ts';
 import type { FrameInfo, MediaInfo } from '../shared/media/types.ts';
-import type { Slot } from '../shared/review/model.ts';
-import type { DecodedFrame, MediaSource } from './media/contract.ts';
+import type { Mark, Slot } from '../shared/review/model.ts';
+import type { DecodedFrame, MediaSource, VvcTuningAxis, VvcTuningState } from './media/contract.ts';
 import type { AnalysisAxis, AnalysisQuery, AnalysisRank, AnalysisRankOptions, AnalysisResult, AnalysisSample, AnalysisStatus } from '../shared/analysis/metadata/types.ts';
 import { contextLog, log, operationContext, traceOperation, withLogContext } from './logging/log.ts';
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 
+type Track = { visible?: boolean; source: MediaSource; frame: FrameInfo | null; offsetUs:number; failure?: { message: string; positionUs: number; reason?: string }; syncState?: 'index-wait' | 'catching-up';
+  /** source 实例 generation：每次打开/重建（含色彩模式切换）递增，
+   * 与稳定 mediaId 分离——mediaId 供标注/工作区引用，generation 隔离旧实例的异步结果。 */
+  sourceGen: number };
 type SourceOpener = (signal: AbortSignal, onProgress: MediaOpenProgress, configuration: DecodeConfiguration) => Promise<MediaSource>;
 export class ReviewSession {
   private metadataSource?: MediaSource;
@@ -74,29 +74,37 @@ export class ReviewSession {
     return this.getState();
   }
   readonly resources = new SessionResources();
+  private resourceSources = new WeakSet<MediaSource>();
+  private trackSourceResources(source: MediaSource) {
+    if (this.resourceSources.has(source)) return;
+    this.resourceSources.add(source);
+    const resources = this.resources;
+    const frameAt = source.frameAt.bind(source), framesAfter = source.framesAfter.bind(source);
+    source.frameAt = async (...args) => resources.own(await frameAt(...args));
+    source.framesAfter = async (...args) => (await framesAfter(...args)).map(frame => frame && resources.own(frame));
+    for (const key of ['framesFrom', 'framesFollowing'] as const) {
+      const original = source[key]?.bind(source);
+      if (original) source[key] = async function* (...args) { for await (const frame of original(...args)) yield resources.own(frame); };
+    }
+  }
   private async openCandidate(open: SourceOpener, signal: AbortSignal, progress: MediaOpenProgress = () => {}, configuration:DecodeConfiguration=this.configuration.snapshot()) {
-    if (this.presentationReady) await abortableLoad(this.presentationReady, signal);
     const source = await abortableLoad(Promise.resolve().then(() => {
       signal.throwIfAborted(); return open(signal, progress, configuration);
     }), signal, late => late.dispose());
-    const reader = this.resources.reader(source);
-    this.openers.set(reader, open);
-    return reader;
+    this.trackSourceResources(source);
+    this.openers.set(source, open);
+    return source;
   }
   private openers=new WeakMap<MediaSource,SourceOpener>();
-  private readonly configuration: SessionConfiguration;
+  private configuration=new SessionConfiguration();
   private changingColor=false;
   onColorModeChange?:()=>Promise<void>;
   async setReferenceDecode(options:ReferenceDecode){const base=this.configuration.defaults();return this.setColorMode(base.colorMode??'reference',options,base.colorOutput);}
   async setColorOutput(options:ColorOutput){const base=this.configuration.defaults();return this.setColorMode(base.colorMode??'browser',base.referenceDecode,options);}
   async refreshColorOutput(){const base=this.configuration.defaults();return this.setColorMode(base.colorMode??'browser',base.referenceDecode,base.colorOutput,true);}
   async setColorMode(mode:ColorMode,decode:ReferenceDecode=this.configuration.defaults().referenceDecode,output:ColorOutput=this.configuration.defaults().colorOutput,force=false){
-    if (mode !== 'reference' && mode !== 'browser') throw new Error('未知色彩模式。');
-    if (this.changingColor) throw new Error('正在切换色彩模式。');
-    const requested = captureConfiguration({ colorMode: mode, referenceDecode: decode, colorOutput: output });
-    decode = requested.referenceDecode;
-    output = requested.colorOutput;
-    if (!force && !this.configuration.pending && isSameColorConfiguration(this.configuration.snapshot(), requested)) return this.getState();
+    validateColorTransition(mode, decode, output, this.changingColor);
+    if (!force && !this.configuration.pending && isSameColorConfiguration(mode, decode, output)) return this.getState();
     ++this.analysisIntentSeq;
     this.changingColor=true;
     try{await this.run('color-mode',{mode},(current, signal)=>this.configuration.run(async previousConfiguration=>{
@@ -111,8 +119,8 @@ export class ReviewSession {
       try{
         // Buffered frames belong to the old decoder/presentation contract, including
         // when an in-place reconfiguration later has to roll back.
-        this.playback.release('color-mode', entries.map(([, track]) => track.source));
-        this.configuration.apply(requested);
+        this.releaseReaders('color-mode', entries.map(([, track]) => track.source));
+        this.configuration.apply({colorMode:mode,referenceDecode:decode,colorOutput:output});
         for(const [slot,track] of entries){
           const reusesSession=!!track.source.reconfigureColorMode;
           let source:MediaSource;
@@ -136,7 +144,7 @@ export class ReviewSession {
         await this.onColorModeChange?.();
         if(!current() || signal.aborted)throw new DOMException('切换已取消。','AbortError');
         for(const p of prepared)this.draw(p.slot,p.frame);
-        this.playback.release('color-mode');
+        this.releaseReaders('color-mode');
         for(const p of prepared){
           if(!p.reusesSession){p.track.source.onInfoChange=undefined;p.track.source.dispose();}
           recordPresentedFrame(p.source,p.frame);
@@ -159,8 +167,8 @@ export class ReviewSession {
   /** Restore presentation independently per retained track; cancellation never commits a late frame. */
   private async rollbackPresentation(entries: [Slot, Track][], current: () => boolean, signal: AbortSignal,
     error: unknown, label: string, restoreSources: { slot: Slot; track: Track }[] = []) {
-    const { colorMode: previous, referenceDecode: previousDecode } = this.configuration.snapshot();
-    this.playback.release('rollback', entries.map(([, track]) => track.source));
+    const previous = getColorMode(), previousDecode = getReferenceDecode();
+    this.releaseReaders('rollback', entries.map(([, track]) => track.source));
     const rollbackErrors: Error[] = [];
     const isolate = (slot: Slot, track: Track, phase: 'source' | 'presentation' | 'redraw', cause: unknown) => {
       const failure = new Error(`${label}回滚失败（${phase}）：${errorText(cause)}`, {cause});
@@ -218,32 +226,49 @@ export class ReviewSession {
   private tracks = new Map<Slot, Track>();
   private nextSourceGen = 0;
   private catalog = new Map<string, MediaInfo>();
-  private readonly annotations = new SessionAnnotations(() => this.catalog);
-  private get marks() { return this.annotations.marks; }
-  get marksRevision() { return this.annotations.revision; }
-  subscribeMarkChanges(listener: (id: string, document: AnnotationDocument | null) => void) {
-    return this.annotations.subscribe(listener);
+  private marks: Mark[] = [];
+  private markListeners = new Set<(id: string, document: AnnotationDocument | null) => void>();
+  subscribeMarkChanges(listener: (id: string, document: AnnotationDocument | null) => void) { this.markListeners.add(listener); return () => this.markListeners.delete(listener); }
+  private markChanged(id: string) {
+    const mark = this.marks.find(mark => mark.id === id);
+    const ids = new Set(mark ? [mark.mediaId, ...mark.comparison.map(item => item.mediaId)] : []);
+    const document = mark ? structuredClone({ mark, media: [...this.catalog.values()].filter(media => ids.has(media.id)) }) : null;
+    for (const listener of this.markListeners) listener(id, document);
   }
   /** Persistence ingress only: update annotations without touching decoder/clock state. */
   applyStoredAnnotations(documents: AnnotationDocument[], removeIds: string[]) {
     const loaded = [...this.tracks.values()].map(track => track.source.info);
-    if (this.annotations.merge(documents, removeIds, loaded)) this.emit();
+    const next = mergeStoredMarks(this.marks, documents, removeIds, loaded, this.catalog);
+    if (next) { this.marks = next; this.emit(); }
   }
-  setActor(actor: { id: string; name: string } | null) { this.annotations.setActor(actor); }
+  private actor: { id: string; name: string } | null = null;
+  setActor(actor: { id: string; name: string } | null) { this.actor = actor ? { id: actor.id, name: actor.name } : null; }
   private queue: Promise<unknown> = Promise.resolve();
-  private readonly incoming = new IncomingMedia();
-  private get mediaLoad() { return this.incoming.status; }
+  private mediaLoad: MediaLoadStatus | null = null;
   private abortLoad: (() => void) | undefined;
+  private abortIncoming: (() => void) | undefined;
   // REVIEW-03：定位/解码阶段的可中止生命周期。新操作进入即中止旧解码等待，
   // 旧操作快速释放会话队列；迟到帧经 releaseLate 明确 close，不修改游标。
   private decodeAbort: AbortController | null = null;
   cancelLoad() {
-    this.incoming.cancel();
+    this.abortIncoming?.();
+    if (this.mediaLoad?.state === 'loading') { this.mediaLoad.state = 'cancelled'; this.mediaLoad.finishedAt = Date.now(); }
     this.emit();
     return this.getState();
   }
   private revision = 0;
-  private readonly playback = new PlaybackCoordinator(this.resources);
+  private stopPlayback: (() => void) | undefined;
+  // Playback state belongs to a source, not to its position in a track array.
+  private readers = new Map<MediaSource, FrameQueue>();
+  private releaseReaders(reason: string, sources: Iterable<MediaSource> = this.readers.keys()) {
+    for (const source of sources) {
+      const reader = this.readers.get(source);
+      if (!reader) continue;
+      reader.stop(); this.readers.delete(source);
+      log.debug('session', '释放播放队列', { mediaId: source.info.id, reason });
+    }
+  }
+  private measurements: PlaybackMeasurements | null = null;
   private busy = false;
   private playing = false;
   private positionUs = 0;
@@ -271,18 +296,15 @@ export class ReviewSession {
     slotValue(slot);
     return this.bitstream.run(slot, signal, initial, run, intent, streamTarget);
   }
-  private readonly presentationReady?: Promise<void>;
-  constructor(draw: (slot: Slot, frame: DecodedFrame) => void, presentationReady?: Promise<void>, configuration = new SessionConfiguration()) {
-    this.configuration = configuration;
-    this.presentationReady = presentationReady;
+  constructor(draw: (slot: Slot, frame: DecodedFrame) => void) {
     this.draw=(slot,frame)=>{
       draw(slot,frame);
       if(frame.presentedCommit===undefined)return;
       const d=frame.description;
-      const token:PresentedFrameToken={slot,generation:this.tracks.get(slot)?.sourceGen??this.nextSourceGen+1,commit:frame.presentedCommit,picture:frame.sourcePicture ? { ...frame.sourcePicture } : null,...(!frame.sourcePicture?{identityReason:'unverified-playback-picture'}:{}),sourcePtsUs:frame.sourcePtsUs,normalizedMediaUs:frame.ptsUs,timeMapping:'source-microseconds-minus-first-pts',geometry:{codedWidth:d.codedWidth,codedHeight:d.codedHeight,visibleRect:{...d.visibleRect},displayWidth:d.displayWidth,displayHeight:d.displayHeight,rotation:frame.rotation??frame.sample?.rotation??0}};
+      const token:PresentedFrameToken={slot,generation:this.tracks.get(slot)?.sourceGen??this.nextSourceGen+1,commit:frame.presentedCommit,picture:frame.sourcePicture??null,...(!frame.sourcePicture?{identityReason:'unverified-playback-picture'}:{}),sourcePtsUs:frame.sourcePtsUs,normalizedMediaUs:frame.ptsUs,timeMapping:'source-microseconds-minus-first-pts',geometry:{codedWidth:d.codedWidth,codedHeight:d.codedHeight,visibleRect:{...d.visibleRect},displayWidth:d.displayWidth,displayHeight:d.displayHeight,rotation:frame.rotation??frame.sample?.rotation??0}};
       this.presentedFrames.set(slot,token);
       // Listener exceptions are analysis failures, never playback failures.
-      for(const listener of this.frameListeners){try{listener(slot, copyPresentedToken(token));}catch{}}
+      for(const listener of this.frameListeners){try{listener(slot,structuredClone(token));}catch{}}
     };
   }
   async requestBitstreamRange(slot: Slot, startUs: number, endUs: number, signal?: AbortSignal) {
@@ -294,19 +316,11 @@ export class ReviewSession {
     });
   }
   subscribePresentedFrames(listener:(slot:Slot,token:PresentedFrameToken)=>void){this.frameListeners.add(listener);return()=>this.frameListeners.delete(listener);}
-  private presentedToken(slot: Slot) {
+  getPresentedFrame(slot:Slot):PresentedFrameToken|null{
     slotValue(slot);const track=this.tracks.get(slot),token=this.presentedFrames.get(slot);
     if(!track||track.failure||!track.frame||!token||track.frame.sourcePtsUs!==token.sourcePtsUs)return null;
     const version=trackSourceVersion(track.source);if(token.picture&&token.picture.sourceVersion!==version)return null;
-    return token;
-  }
-  presentedChartAu(slot: Slot, sourceVersion: string) {
-    const picture = this.presentedToken(slot)?.picture;
-    return picture?.sourceVersion === sourceVersion ? picture.au : null;
-  }
-  getPresentedFrame(slot: Slot): PresentedFrameToken | null {
-    const token = this.presentedToken(slot);
-    return token ? copyPresentedToken(token, this.tracks.get(slot)!.sourceGen) : null;
+    return structuredClone({...token,generation:track.sourceGen});
   }
   getBitstreamAnalysisState(slot?: Slot): DeepAnalysisState {
     if (slot !== undefined) slotValue(slot);
@@ -346,7 +360,6 @@ export class ReviewSession {
   queryBitstreamDiagrams(slot: Slot, startAu?: number, limit = 128) {
     return this.bitstream.queryDiagrams(slot, this.tracks.get(slot), this.getPresentedFrame(slot), startAu, limit);
   }
-  get bitstreamChartRevision() { return this.bitstream.queries?.diagramRevision ?? 0; }
   bitstreamChartDomain(slot: Slot, axis: import('../shared/analysis/metadata/types.ts').AnalysisAxis = 'pts') {
     return this.bitstream.chartDomain(slot, this.tracks.get(slot), axis);
   }
@@ -366,18 +379,17 @@ export class ReviewSession {
       { url: new URL(info.source.url, location.href).href, size: info.size } : undefined;
     return input && { source: input, annex: info.container === 'annexb' };
   }
-  requestBitstreamAnalysis(slot: Slot, signal?: AbortSignal): Promise<BlockAnalysis>;
-  requestBitstreamAnalysis(slot: Slot, signal: AbortSignal | undefined, mode: 'block-view'): Promise<ReadonlyAnalysisResult>;
-  requestBitstreamAnalysis(slot: Slot, signal: AbortSignal | undefined, mode: PredictionProduct): Promise<AnalysisPredictions>;
-  async requestBitstreamAnalysis(slot: Slot, signal?: AbortSignal, mode?: 'block-view' | PredictionProduct) {
+  requestBitstreamAnalysis(slot: Slot, signal?: AbortSignal): Promise<import('../shared/analysis/bitstream/contract.ts').AnalysisResult>;
+  requestBitstreamAnalysis(slot: Slot, signal: AbortSignal | undefined, product: import('../shared/analysis/bitstream/predictions.ts').PredictionProduct):
+    Promise<import('../shared/analysis/bitstream/products.ts').AnalysisPredictions>;
+  async requestBitstreamAnalysis(slot: Slot, signal?: AbortSignal, product?: import('../shared/analysis/bitstream/predictions.ts').PredictionProduct) {
     const track = this.tracks.get(slot), token = this.getPresentedFrame(slot);
-    return this.runBitstreamTask<AnalysisPredictions | ReadonlyAnalysisResult>(slot, signal, { state: 'pending' }, (service, taskSignal) => {
+    return this.runBitstreamTask<import('../shared/analysis/bitstream/products.ts').AnalysisPredictions | import('../shared/analysis/bitstream/contract.ts').AnalysisResult>(slot, signal, { state: 'pending' }, (service, taskSignal) => {
       if (!token?.picture) return service.fail(new AnalysisFailure(!['isobmff', 'flv', 'annexb'].includes(track!.source.info.container ?? '') ? 'unsupported-container' : 'unsupported-picture-layout', 'This playback picture cannot be precisely identified'));
       if (this.playing) return service.fail(new AnalysisFailure('invalid-request', 'Pause playback before requesting deep analysis'));
       const current = this.getPresentedFrame(slot);
       if (!current || current.commit !== token.commit || current.generation !== token.generation) throw new DOMException('Presented frame changed', 'AbortError');
-      if (mode === 'block-view') return service.request(track!.source, token, taskSignal, mode);
-      return mode ? service.request(track!.source, token, taskSignal, mode) : service.request(track!.source, token, taskSignal);
+      return product ? service.request(track!.source, token, taskSignal, product) : service.request(track!.source, token, taskSignal);
     });
   }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -389,25 +401,16 @@ export class ReviewSession {
     const durationUs = this.durationUs;
     for (const listener of this.progressListeners) listener(this.positionUs, durationUs);
   }
-  private readonly mediaSnapshots = new MediaSnapshots();
-  private transition() {
-    return {
-      busy: this.busy, playing: this.playing, error: this.error, mediaLoad: loadSnapshot(this.mediaLoad),
-      tracks: [...this.tracks].map(([slot, track]) => ({
-        slot, ...this.mediaSnapshots.read(track.source.info), offsetUs: track.offsetUs,
-        failure: track.failure && { ...track.failure }, syncState: track.syncState,
-      })),
-    };
-  }
-  private lastTransition: ReturnType<ReviewSession['transition']> | null = null;
+  private lastTransition = '';
   private emit() {
     if (this.audioSlot && (this.tracks.get(this.audioSlot)?.source !== this.audioSource || this.tracks.get(this.audioSlot)?.failure)) {
       this.audioSlot = null; this.audioSource = undefined; this.audioOutput.select();
     }
-    const state = this.transition();
-    if (!sameData(state, this.lastTransition)) {
-      log.info('session', '状态变化', { before: this.lastTransition, after: state, positionUs: this.positionUs });
-      this.lastTransition = state;
+    const state = { busy: this.busy, playing: this.playing, error: this.error, mediaLoad: this.mediaLoad, tracks: [...this.tracks].map(([slot,t])=>({slot,...t.source.info,offsetUs:t.offsetUs,failure:t.failure,syncState:t.syncState})) };
+    const signature = JSON.stringify(state);
+    if (signature !== this.lastTransition) {
+      log.info('session', '状态变化', { before: this.lastTransition ? JSON.parse(this.lastTransition) : null, after: state, positionUs: this.positionUs });
+      this.lastTransition = signature;
     }
     for (const listener of this.listeners) listener();
     this.emitProgress();
@@ -416,7 +419,7 @@ export class ReviewSession {
    * Never include pixels, file contents or annotation bodies. */
   captureDiagnostics(reason: string, failure?: unknown) {
     const context = { reason, positionUs: this.positionUs, playing: this.playing, busy: this.busy };
-    log.warn('session', '故障现场：会话', { ...context, durationUs: this.durationUs, error: failure === undefined ? this.error : errorText(failure), mediaLoad: this.mediaLoad, playback: this.playback.snapshot() });
+    log.warn('session', '故障现场：会话', { ...context, durationUs: this.durationUs, error: failure === undefined ? this.error : errorText(failure), mediaLoad: this.mediaLoad, playback: this.measurements?.snapshot() ?? null });
     for (const [slot, track] of this.tracks) {
       const info = track.source.info;
       log.warn('session', '故障现场：轨道', { ...context, slot, mediaId: info.id, name: info.name, decoder: info.decoder,
@@ -425,7 +428,7 @@ export class ReviewSession {
         failure: track.failure ?? null,
         container: info.container, indexKind: info.indexKind, seekStrategy: info.seekStrategy, seekAnchorCount: info.seekAnchorCount,
         indexState: info.indexState, indexError: info.indexError, indexProgress: info.indexProgress, indexWaiting: info.indexWaiting, syncState: track.syncState, color: info.color });
-      log.warn('session', '故障现场：播放队列', { reason, slot, mediaId: info.id, queue: this.playback.queueSnapshot(track.source) });
+      log.warn('session', '故障现场：播放队列', { reason, slot, mediaId: info.id, queue: this.readers.get(track.source)?.snapshot() ?? null });
     }
   }
   get trackCount() { return this.tracks.size; }
@@ -437,32 +440,18 @@ export class ReviewSession {
       return [{ slot, width, height, visible: track.visible !== false }];
     });
   }
-  /** UI readers own their frame, operation and failure data. Immutable source
-   * facts, display configuration and annotations are shared across reads. */
-  getViewState() {
-    const configuration = this.configuration.snapshot();
-    return {
-      marks: this.marks,
+  getState() {
+    return structuredClone({
       version: 1, busy: this.busy, playing: this.playing, positionUs: this.positionUs,
       durationUs: this.durationUs, error: this.error, lastDecodeMs: this.decodeMs,
-      mediaLoad: loadSnapshot(this.mediaLoad),
-      playback: this.playback.snapshot(),
+      mediaLoad: this.mediaLoad,
+      playback: this.measurements?.snapshot() ?? null,
       resources: this.resources.snapshot(),
-      frameEvidence: 'decoded-and-drawn-to-canvas', audio: this.audioSlot ? 'opportunistic' : 'muted', audioSlot: this.audioSlot, audioStatus: this.audioOutput.status, audioPacketsPlayed: this.audioOutput.playedPackets,
-      color: currentColorEvidence(configuration), ...configuration,
-      tracks: this.order.flatMap(slot => {
-        const track = this.tracks.get(slot);
-        if (!track) return [];
-        return [{
-          slot, ...this.mediaSnapshots.read(track.source.info), frame: track.frame && { ...track.frame },
-          visible: track.visible !== false, offsetUs: track.offsetUs, failure: track.failure && { ...track.failure },
-          syncState: track.syncState, sourceGen: track.sourceGen,
-        }];
-      }),
-    };
+      frameEvidence: 'decoded-and-drawn-to-canvas', audio: this.audioSlot ? 'opportunistic' : 'muted', audioSlot: this.audioSlot, audioStatus: this.audioOutput.status, audioPacketsPlayed: this.audioOutput.playedPackets, color: currentColorEvidence(),colorMode:getColorMode(),referenceDecode:getReferenceDecode(),colorOutput:getColorOutput(),
+      tracks: this.order.flatMap(slot => { const t = this.tracks.get(slot); return t ? [{ slot, ...t.source.info, frame: t.frame, visible: t.visible !== false, offsetUs:t.offsetUs, failure:t.failure,syncState:t.syncState, sourceGen:t.sourceGen }] : []; }),
+      marks: this.marks,
+    });
   }
-  /** API consumers own a fully detached and editable snapshot. */
-  getState() { return structuredClone(this.getViewState()); }
   setTrackVisibility(slot: Slot, visible: boolean) {
     const track = this.tracks.get(slot);
     if (!track) throw new Error('轨道尚未载入。');
@@ -587,11 +576,7 @@ export class ReviewSession {
     }
     return resolved;
   }
-  private get durationUs() {
-    let end = 0;
-    for (const track of this.tracks.values()) if (!track.failure) end = Math.max(end, track.source.info.durationUs + track.offsetUs);
-    return end;
-  }
+  private get durationUs() { return Math.max(0, ...[...this.tracks.values()].filter(t => !t.failure).map(t => t.source.info.durationUs + t.offsetUs)); }
   pause() {
     this.audioOutput.pause();
     const wasPlaying = this.playing;
@@ -600,7 +585,8 @@ export class ReviewSession {
     // 中止旧定位的解码等待，使其快速释放会话队列；后台 frameAt 仍在继续时，
     // 其迟到帧由各 drawAt/step 的 releaseLate 负责 close，不提交、不改游标。
     this.decodeAbort?.abort(new DOMException('定位已取消。', 'AbortError'));
-    this.playback.pause();
+    this.stopPlayback?.();
+    this.stopPlayback = undefined;
     this.playing = false;
     this.busy = false;
     if (wasPlaying) log.info('session', '暂停播放', { positionUs: this.positionUs });
@@ -622,20 +608,15 @@ export class ReviewSession {
       this.decodeAbort = decodeController;
       const signal = decodeController.signal;
       const operation = this.queue.catch(() => {}).then(async () => {
+        if (!current() || signal.aborted) throw new DOMException('操作已被更新的请求取代。', 'AbortError');
         try {
-          if (!current() || signal.aborted) throw new DOMException('操作已被更新的请求取代。', 'AbortError');
-          const result = await withLogContext(context, () => work(current, signal));
+          const result = await withLogContext(context, () => (work as (c: () => boolean, s: AbortSignal) => Promise<T>)(current, signal));
           if (!current() || signal.aborted) throw new DOMException('操作已被更新的请求取代。', 'AbortError');
           return result;
         } catch (e) {
-          if (current() && !(e instanceof Error && e.name === 'AbortError')) {
-            this.error = errorText(e);
-            this.errorDiagnostic = mediaDiagnostic(e);
-            this.captureDiagnostics('operation-error', e);
-          }
+          if (current()) { this.error = e instanceof Error ? e.message : String(e); this.errorDiagnostic = mediaDiagnostic(e); if (!(e instanceof Error && e.name === 'AbortError')) this.captureDiagnostics('operation-error', e); }
           throw e;
         } finally {
-          if (this.decodeAbort === decodeController) this.decodeAbort = null;
           if (current()) { this.busy = false; withLogContext(context, () => this.emit()); }
         }
       });
@@ -664,8 +645,8 @@ export class ReviewSession {
     const current = () => !controller.signal.aborted && this.mediaLoad === status;
     const check = () => { if (!current()) throw controller.signal.reason ?? new DOMException('载入已被取代。', 'AbortError'); };
     const progress: MediaOpenProgress = stage => { if (current() && status.state === 'loading') { status.stage = stage; this.emit(); } };
-    const detach = this.incoming.register(status, controller.signal, abort);
-    this.error = null; this.errorDiagnostic = undefined; this.emit();
+    this.abortIncoming = abort;
+    this.mediaLoad = status; this.error = null; this.errorDiagnostic = undefined; this.emit();
     try {
       await traceOperation('session', 'load', { slot, targetPtsUs: status.targetPtsUs }, async () => {
         // Keep the queued milestone observable and never call a superseded opener.
@@ -702,7 +683,7 @@ export class ReviewSession {
           // buffered frames, alignment offsets and annotation anchors survive.
           this.draw(slot, frame); recordPresentedFrame(opened, frame);
           const resume = this.playing;
-          if (resume) { ++this.revision; this.playback.pause(); }
+          if (resume) { ++this.revision; this.stopPlayback?.(); this.stopPlayback = undefined; }
           const behind = resume && frame.ptsUs + frame.durationUs <= this.positionUs && opened.info.durationUs > this.positionUs;
           this.tracks.set(slot, { source: opened, frame: this.frameInfo(frame), offsetUs: 0, sourceGen: ++this.nextSourceGen, ...(behind ? { syncState: 'catching-up' as const } : {}) });
           this.catalog.set(opened.info.id, opened.info);
@@ -729,7 +710,7 @@ export class ReviewSession {
       throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {
       if (!committed) release();
-      detach();
+      if (this.abortIncoming === abort) this.abortIncoming = undefined;
       if (this.mediaLoad === status) this.emit();
     }
     scoped.info('media', `轨道 ${slot} 已载入`, { name: source!.info.name, requestedUs: status.targetPtsUs, positionUs: this.positionUs, frame: this.tracks.get(slot)?.frame });
@@ -751,47 +732,15 @@ export class ReviewSession {
     ++this.analysisIntentSeq;
     await this.run('removeTrack', { slot }, async (current, signal) => {
       const track = this.tracks.get(slot);
-      if (track) this.playback.release('remove', [track.source]);
+      if (track) this.releaseReaders('remove', [track.source]);
       this.tracks.delete(slot);
       this.pruneCatalog();
       if (track && !track.failure) track.source.dispose();
-      if (!this.tracks.size) { this.positionUs = 0; this.playback.resetMeasurements(); }
+      if (!this.tracks.size) { this.positionUs = 0; this.measurements = null; }
       else if (this.positionUs >= this.durationUs) await this.drawAt(this.durationUs - 1, current, this.tracks, undefined, undefined, undefined, signal);
       log.info('session', '关闭轨道', { slot, mediaId: track?.source.info.id });
     });
     return this.getState();
-  }
-  /** Align the adjacent frame of just one track to the existing playhead. */
-  async stepTrackOffset(slot: Slot, direction: -1 | 1, fromOffsetUs?: number, editSignal?: AbortSignal): Promise<number> {
-    slotValue(slot);
-    if (direction !== -1 && direction !== 1) throw new Error('逐帧方向必须是 -1 或 1。');
-    if (fromOffsetUs !== undefined && !Number.isSafeInteger(fromOffsetUs)) throw new Error('偏移必须是整数微秒。');
-    editSignal?.throwIfAborted();
-    const track = this.tracks.get(slot);
-    if (!track?.frame || track.failure) throw new Error('轨道尚未载入或已停用。');
-    ++this.analysisIntentSeq;
-    return this.run('stepTrackOffset', { slot, direction }, async (current, sessionSignal) => {
-      const signal = editSignal ? AbortSignal.any([sessionSignal, editSignal]) : sessionSignal;
-      signal.throwIfAborted();
-      if (this.tracks.get(slot) !== track || !track.frame) throw new DOMException('轨道已变更。', 'AbortError');
-      const started = performance.now(), position = this.positionUs;
-      const local = fromOffsetUs === undefined || fromOffsetUs === track.offsetUs ? undefined : position - fromOffsetUs;
-      this.playback.release('offset-step', [track.source]);
-      const frame = await adjacentOffsetFrame(track.source, direction, signal, track.frame.ptsUs, local);
-      try {
-        signal.throwIfAborted();
-        if (!current() || this.tracks.get(slot) !== track) throw new DOMException('轨道已变更。', 'AbortError');
-        if (!frame) return track.offsetUs;
-        const offset = position - frame.ptsUs;
-        const end = track.source.info.durationUs + offset;
-        if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(end) || end <= position) throw new Error('偏移超出可用时间范围。');
-        const aligned = { ...track, offsetUs: offset, syncState: undefined };
-        this.presentFrame(slot, aligned, frame);
-        this.tracks.set(slot, aligned);
-        this.decodeMs = Math.round(performance.now() - started);
-        return offset;
-      } finally { frame?.close(); }
-    });
   }
   async setTrackOffset(slot:Slot, offsetUs:number) {
     slotValue(slot);
@@ -821,7 +770,7 @@ export class ReviewSession {
     // 先记录 failure 再拍快照：captureDiagnostics 的轨道事件才能带上失败原因。
     track.failure = { message: errorText(error), positionUs: this.positionUs };
     this.captureDiagnostics(`track-${slot}-failure`, error);
-    this.playback.release('track-failed', [track.source]);
+    this.releaseReaders('track-failed', [track.source]);
     try { track.source.dispose(); } catch (cleanup) { log.warn('session', '故障轨道释放失败', { slot, error: errorText(cleanup) }); }
     log.warn('session', '轨道已停用，其余轨道继续', { slot, mediaId: track.source.info.id, ...track.failure });
   }
@@ -887,7 +836,7 @@ export class ReviewSession {
   // frame on tracks the target does not move.
   private async stepForward(entries: [Slot, Track][], current: () => boolean, signal?: AbortSignal) {
     const start = performance.now();
-    const readers = entries.map(([, t]) => this.playback.reader(t));
+    const readers = entries.map(([, t]) => this.frameReader(t));
     readers.forEach(reader => reader.suspend());
     const count = entries.length === 1 ? 1 : 2;
     const probed = await Promise.allSettled(readers.map((reader, i) =>
@@ -915,7 +864,7 @@ export class ReviewSession {
     this.decodeMs = Math.round(performance.now() - start);
   }
   private async stepBackward(entries: [Slot, Track][], current: () => boolean, signal?: AbortSignal) {
-    this.playback.release('step', entries.map(([, t]) => t.source));
+    this.releaseReaders('step', entries.map(([, t]) => t.source));
     const decodeTasks = entries.map(async ([slot, t]) => {
       const currentUs = t.frame!.ptsUs;
       if (currentUs <= 0) return [slot, null] as const;
@@ -948,6 +897,16 @@ export class ReviewSession {
     const kept = new Set(entries.map(([slot]) => slot).filter(slot => !selected.has(slot)));
     await this.drawAt(target, current, this.tracks, undefined, selected, kept, signal);
   }
+  private frameReader(track: Track) {
+    let reader = this.readers.get(track.source);
+    if (!reader) {
+      const pts = track.frame!.ptsUs;
+      const frames = track.source.framesFollowing?.(pts) ?? track.source.framesFrom(pts);
+      reader = new FrameQueue(frames, 4, undefined, this.resources, track.source.info.width * track.source.info.height * 4);
+      this.readers.set(track.source, reader);
+    }
+    return reader;
+  }
   private presentFrame(slot: Slot, track: Track, frame: DecodedFrame) {
     this.draw(slot, frame);
     recordPresentedFrame(track.source, frame);
@@ -968,7 +927,7 @@ export class ReviewSession {
   private async drawAt(ptsUs: number, current: () => boolean, tracks = this.tracks, commit?: () => void, selected?: Map<Slot, DecodedFrame>, kept?: Set<Slot>, signal?: AbortSignal) {
     const entries = [...tracks].filter(([, t]) => !t.failure);
     const start = performance.now();
-    this.playback.release('position', entries.filter(([slot]) => !kept?.has(slot)).map(([, t]) => t.source));
+    this.releaseReaders('position', entries.filter(([slot]) => !kept?.has(slot)).map(([, t]) => t.source));
     // Kept tracks hold their current frame (a fair-step target that does not
     // move them); re-resolving them by time could jump past an unseen frame.
     // REVIEW-03：解码等待可随新意图中止；迟到帧在 releaseLate 中 close，不提交。
@@ -1018,7 +977,7 @@ export class ReviewSession {
     this.error = null; this.errorDiagnostic = undefined;
     ++this.revision;
     this.playing = true;
-    this.playback.resetMeasurements();
+    this.measurements = null;
     scoped.info('session', '开始播放', { positionUs: this.positionUs });
     const revision = this.revision;
     const base = this.positionUs;
@@ -1027,44 +986,202 @@ export class ReviewSession {
     void this.playbackLoop(revision, base, start);
     return this.getState();
   }
+  private readonly vvcGrowth = new WeakMap<MediaSource, { policy: VvcGrowthPolicy; blocked: Set<VvcTuningAxis>; pending: boolean }>();
   onDecoderPressure?: (kind: DecoderPressure) => void;
+  private readonly reportedPressure = new Set<DecoderPressure>();
+  // Decoders run independently. A bounded queue provides backpressure; the
+  // common clock waits for both tracks instead of leaving their frames behind.
   private async playbackLoop(revision: number, base: number, start: number) {
+    const scoped = contextLog();
     const active = () => this.playing && revision === this.revision;
-    // A listener can pause, seek or resume synchronously during play's emit().
-    if (!active()) return;
+    const entries = this.playableEntries();
+    const readers = entries.map(([slot, t]) => {
+      const reused = this.readers.has(t.source);
+      const reader = this.frameReader(t);
+      scoped.debug('session', '播放队列就绪', { slot, mediaId: t.source.info.id, reused, frameUs: t.frame!.ptsUs, buffer: reader.snapshot() });
+      return reader;
+    });
+    readers.forEach(r => r.resume());
+    const metrics = this.measurements = new PlaybackMeasurements(Object.fromEntries(entries.map(([slot, track]) => [slot, track.sourceGen])));
+    const pressureWatches = this.onDecoderPressure && wasmThreadMode() === 'auto' ? entries.flatMap(([, track], i) => {
+      const kind = decoderPressureKind(track.source);
+      return kind && !this.reportedPressure.has(kind) ? [{ kind, track, i, monitor: new PlaybackStarvationMonitor(), inputWaitMs: track.source.inputWaitMs ?? 0 }] : [];
+    }) : [];
+    const tuningSource = this.tracks.size === 1 ? entries[0]?.[1].source : undefined;
+    const tuneVvc = tuningSource?.tuneVvc?.bind(tuningSource);
+    const monitor = tuneVvc ? new PlaybackStarvationMonitor() : null;
+    let tuning = tuningSource && this.vvcGrowth.get(tuningSource);
+    if (tuneVvc && tuningSource && !tuning) {
+      const blocked = new Set<VvcTuningAxis>();
+      tuning = { blocked, policy: new VvcGrowthPolicy(blocked), pending: false };
+      this.vvcGrowth.set(tuningSource, tuning);
+    }
+    const growth = tuning;
+    growth?.policy.restartObservation();
+    let deferred: { core: VvcTuningState; window: NonNullable<ReturnType<PlaybackStarvationMonitor['sample']>>; deadline: number } | undefined;
+    const grow = async (axis: VvcTuningAxis, core: VvcTuningState, window: NonNullable<ReturnType<PlaybackStarvationMonitor['sample']>>) => {
+      if (!active() || this.tracks.size !== 1 || globalThis.document?.visibilityState === 'hidden') return;
+      try {
+        const result = await tuneVvc!(axis);
+        growth?.policy.applied(axis, window, core, result);
+        if (!active()) return;
+        monitor?.reset();
+        scoped.info('media', 'VVC 实时扩容结果', { mediaId: tuningSource?.info.id, axis, observation: window, before: core, result });
+      } catch (error) {
+        if (active()) scoped.warn('media', 'VVC 实时扩容失败', { mediaId: tuningSource?.info.id, axis, error: errorText(error) });
+        growth?.blocked.add(axis);
+      }
+    };
+    let lastTick = start, lastEmit = start, lastSample = start, lastProgress = start;
+    let cancelTick: (() => void) | undefined;
+    const stop = () => { readers.forEach(r => r.suspend()); cancelTick?.(); };
+    this.stopPlayback = stop;
+    const tick = () => new Promise<void>(resolve => {
+      const finish = () => { cancelTick = undefined; resolve(); };
+      cancelTick = schedulePresentationTick(finish);
+    });
     try {
-      await this.playback.run(base, start, {
-        active, entries: this.playableEntries(),
-        durationUs: () => this.durationUs, trackCount: () => this.tracks.size,
-        presentFrame: (slot, track, frame) => this.presentFrame(slot, track, frame),
-        failTrack: (slot, track, failure) => this.failTrack(slot, track, failure),
-        onDecoderPressure: this.onDecoderPressure ? kind => this.onDecoderPressure?.(kind) : undefined,
-        advance: (target, advancing) => {
-          this.positionUs = target;
-          const track = this.audioSlot && this.tracks.get(this.audioSlot);
-          if (track && track.source === this.audioSource && !track.failure) {
-            try { this.audioOutput.tick(target, track.offsetUs, advancing); }
-            catch { this.audioOutput.pause(); }
+      while (active()) {
+        await tick();
+        if (!active()) break;
+        const now = performance.now();
+        const elapsed = now - lastTick; lastTick = now;
+        readers.forEach((reader, i) => { if (reader.error && !entries[i][1].failure) this.failTrack(...entries[i], reader.error); });
+        if (!entries.some(([, t]) => !t.failure)) throw new Error('所有轨道均已停用，请重新载入片源。');
+        // A future indexed frame proves coverage, including VFR timestamp gaps.
+        // Only a drained producer proves that the final frame covers the end.
+        readers.forEach((reader, i) => {
+          const track = entries[i][1];
+          if (track.source.info.indexWaiting && reader.frames.length === 0) track.syncState = 'index-wait';
+          else if (track.syncState) track.syncState = reader.ended || (reader.frames.at(-1)?.ptsUs ?? track.frame!.ptsUs) + track.offsetUs >= this.positionUs ? undefined : 'catching-up';
+        });
+        const waitingForIndex = (i: number) => !!entries[i][1].syncState;
+        const trackCoverage = readers.map((r, i) => entries[i][1].failure || waitingForIndex(i) ? Infinity : r.ended ? this.durationUs - 1
+          : (r.frames.at(-1)?.ptsUs ?? entries[i][1].frame!.ptsUs) + entries[i][1].offsetUs);
+        const coverage = Math.min(...trackCoverage);
+        const target = Math.max(this.positionUs, Math.min(this.durationUs - 1,
+          this.positionUs + Math.round(elapsed * 1000), coverage));
+        const advance = target - this.positionUs;
+        metrics.waitingMs += Math.max(0, elapsed - advance / 1000);
+        for (const watch of pressureWatches) {
+          const { kind, track, i } = watch;
+          if (this.reportedPressure.has(kind)) continue;
+          const { info } = track.source;
+          const localTime = target - track.offsetUs;
+          const eligible = !track.failure && !track.syncState && !readers[i].ended && !readers[i].error && !info.indexWaiting
+            && (!info.indexState || info.indexState === 'complete') && localTime >= 0 && localTime < info.durationUs
+            && globalThis.document?.visibilityState !== 'hidden' && decoderPressureKind(track.source) === kind;
+          // Attribute lost clock time only to a track that actually exhausted its frame coverage.
+          const starved = trackCoverage[i] === coverage && coverage < this.positionUs + elapsed * 1000
+            && (readers[i].frames.length > 0 || readers[i].producing);
+          const inputWaitMs = track.source.inputWaitMs ?? 0;
+          const sample = watch.monitor.sample(elapsed, advance, starved, eligible, Math.max(0, inputWaitMs - watch.inputWaitMs));
+          watch.inputWaitMs = inputWaitMs;
+          if (sample?.grow && sample.speed > 0 && wasmThreadMode() === 'auto') {
+            this.reportedPressure.add(kind);
+            this.onDecoderPressure?.(kind);
           }
-        },
-        progress: () => this.emitProgress(),
-        emit: () => this.emit(),
-      });
+        }
+        if (monitor && tuneVvc && tuningSource && growth && !growth.pending) {
+          const reader = readers[0];
+          const eligible = !reader.ended && !reader.error && tuningSource.info.indexState === 'complete'
+            && this.durationUs - target > 2_000_000 && globalThis.document?.visibilityState !== 'hidden';
+          const window = monitor.sample(elapsed, advance, coverage <= this.positionUs && !reader.frames.length, eligible);
+          if (!eligible) deferred = undefined;
+          if (deferred && (reader.frames.length >= 2 || now >= deferred.deadline)) {
+            const request = deferred; deferred = undefined;
+            growth.pending = true;
+            void grow('contexts', request.core, request.window).finally(() => { growth.pending = false; });
+          } else if (window && !deferred) {
+            growth.pending = true;
+            void tuneVvc().then(async core => {
+              if (!active() || !core) return;
+              scoped.debug('media', 'VVC 扩容采样', { ...window, ...core });
+              if (vvcInputLimited(core)) {
+                monitor.reset();
+                growth.policy.restartObservation();
+                return;
+              }
+              const assessment = growth.policy.assess(window);
+              if (assessment) {
+                scoped.info('media', 'VVC 实时扩容效果', { mediaId: tuningSource.info.id, ...assessment, heapBytes: core.heapBytes });
+                monitor.reset();
+                return;
+              }
+              const axis = growth.policy.choose(window, core);
+              if (axis === 'contexts' && reader.frames.length < 2) {
+                deferred = { core, window, deadline: performance.now() + 750 };
+              } else if (axis) {
+                await grow(axis, core, window);
+              }
+            }).catch(error => {
+              if (active()) scoped.debug('media', 'VVC 扩容采样失败', { mediaId: tuningSource.info.id, error: errorText(error) });
+            }).finally(() => { growth.pending = false; });
+          }
+        }
+        if (advance > 0) { lastProgress = now; metrics.firstAdvanceMs ??= now - metrics.startedMs; }
+        if (now - lastProgress > 15000) {
+          readers.forEach((reader, i) => {
+            const [slot, track] = entries[i];
+            if (!track.failure && !track.source.info.indexWaiting && !reader.ended && (reader.frames.at(-1)?.ptsUs ?? track.frame!.ptsUs) + track.offsetUs <= this.positionUs)
+              this.failTrack(slot, track, new Error('解码超过 15 秒没有推进，请重新载入此轨道。'));
+          });
+          lastProgress = now; continue;
+        }
+        for (let i = 0; i < entries.length; i++) {
+          const [slot, track] = entries[i];
+          if (track.failure) continue;
+          metrics.buffer(slot, readers[i]);
+          if(target < track.offsetUs) metrics.holdBeforeStart(slot,now);
+          const { frame, dropped } = readers[i].take(target-track.offsetUs);
+          if (!frame) continue;
+          try {
+            if (frame.ptsUs !== track.frame?.ptsUs) {
+              this.presentFrame(slot, track, frame);
+              metrics.draw(slot, performance.now(), dropped);
+            }
+          } catch (error) { this.failTrack(slot, track, error); } finally { frame.close(); }
+        }
+        this.positionUs = target;
+        if (this.audioSlot) {
+          const audioTrack = this.tracks.get(this.audioSlot);
+          if (audioTrack && audioTrack.source === this.audioSource && !audioTrack.failure) {
+            try { this.audioOutput.tick(target, audioTrack.offsetUs, advance > 0); } catch { this.audioOutput.pause(); }
+          }
+        }
+        metrics.wallMs = performance.now() - start;
+        metrics.mediaUs = target - base;
+        // Holding a finished track is intentional, not decoder lag or track skew.
+        const pts = entries.map(([, t], i) => t.failure ? target : readers[i].ended && target >= t.source.info.durationUs+t.offsetUs
+          ? target : Math.min(target,Math.max(0,t.frame!.ptsUs+t.offsetUs)));
+        metrics.maxFrameLagUs = Math.max(metrics.maxFrameLagUs, target - Math.min(...pts));
+        metrics.maxFrameSkewUs = Math.max(metrics.maxFrameSkewUs, Math.max(...pts) - Math.min(...pts));
+        this.emitProgress();
+        // Rich UI/state snapshots remain throttled; progress follows every presentation tick.
+        if (now - lastEmit >= 100) { lastEmit = now; this.emit(); }
+        if (now - lastSample >= 2000) {
+          lastSample = now;
+          scoped.debug('session', '播放采样', metrics.snapshot());
+        }
+        if (target >= this.durationUs - 1 && !this.playableEntries().some(([, t]) => t.source.info.indexState === 'building')) {
+          this.playing = false;
+          scoped.info('session', '播放到末尾结束', { positionUs: target });
+        }
+      }
     } catch (error) {
       if (active()) {
         this.captureDiagnostics('playback-error', error);
-        this.error = errorText(error);
-        this.errorDiagnostic = mediaDiagnostic(error);
-        contextLog().warn('session', '播放中断', { positionUs: this.positionUs, error: this.error });
+        this.playing = false;
+        this.error = errorText(error); this.errorDiagnostic = mediaDiagnostic(error);
+        scoped.warn('session', '播放中断', { positionUs: this.positionUs, error: this.error });
       }
     } finally {
-      // A newer run may already have adopted these readers.
-      if (revision === this.revision) {
-        this.playing = false;
-        this.playback.release('playback-finished');
-        this.audioOutput.pause();
-        this.emit();
-      }
+      // Pause retains the iterator and unseen frames. A seek/replacement has
+      // already detached and stopped these readers; an older loop must never
+      // stop readers that a rapid resume has adopted.
+      if (revision === this.revision) this.releaseReaders('playback-finished');
+      scoped.info('session', '播放统计', metrics.snapshot());
+      if (revision === this.revision) { this.audioOutput.pause(); this.stopPlayback = undefined; this.emit(); }
     }
   }
   addMark(input: { slot: unknown; text: unknown; severity?: unknown; origin?: unknown; region?: unknown; drawings?: unknown }) {
@@ -1075,9 +1192,10 @@ export class ReviewSession {
     if (!track?.frame || track.failure) throw new Error('当前轨道没有可标注的有效画面，请重新载入停用的片源。');
     const peers = [...this.tracks].filter(([, t]) => t.frame && !t.failure && !t.syncState)
       .map(([s, t]) => ({ slot: s, mediaId: t.source.info.id, frame: this.frameInfo(t.frame!), offsetUs: t.offsetUs }));
-    const mark = this.annotations.add(input, { slot, mediaId: track.source.info.id, frame: this.frameInfo(track.frame), offsetUs: track.offsetUs },
-      peers, this.positionUs);
-    log.info('session', '添加标注', { id: mark.id, authorId: this.annotations.actor?.id ?? null, slot, severity: mark.severity, origin: mark.origin, frameUs: mark.frame.ptsUs, hasRegion: !!mark.region });
+    const mark = buildMark(input, { slot, mediaId: track.source.info.id, frame: this.frameInfo(track.frame), offsetUs: track.offsetUs },
+      peers, this.positionUs, this.actor);
+    this.marks.push(mark); this.markChanged(mark.id);
+    log.info('session', '添加标注', { id: mark.id, authorId: this.actor?.id ?? null, slot, severity: mark.severity, origin: mark.origin, frameUs: mark.frame.ptsUs, hasRegion: !!mark.region });
     this.emit();
     return structuredClone(mark);
   }
@@ -1088,12 +1206,13 @@ export class ReviewSession {
     if (this.busy || (editingFrame && this.playing)) throw new Error('请暂停并等待画面定位完成后再编辑标注。');
     const track = [...this.tracks.values()].find(t => t.source.info.id === mark.mediaId);
     if (editingFrame && (!track?.frame || track.failure || track.syncState || track.frame.ptsUs !== mark.frame.ptsUs)) throw new Error('请返回标注对应的画面后再编辑。');
-    const updated = this.annotations.update(mark, input);
+    applyMarkEdit(mark, input, this.actor); this.markChanged(id);
     log.info('session', '修改标注', { id, frameUs: mark.frame.ptsUs }); this.emit();
-    return structuredClone(updated);
+    return structuredClone(mark);
   }
   deleteMark(id: string) {
-    this.annotations.remove(id);
+    if (!this.marks.some(mark => mark.id === id)) throw new Error('标注不存在。');
+    this.marks = this.marks.filter(mark => mark.id !== id); this.markChanged(id);
     this.pruneCatalog();
     log.info('session', '删除标注', { id });
     this.emit();
@@ -1111,27 +1230,23 @@ export class ReviewSession {
   async restoreWorkspace(value: unknown, open: (info: MediaInfo, signal: AbortSignal, onProgress: MediaOpenProgress, configuration: DecodeConfiguration) => Promise<MediaSource>, options: { skipUnavailable?: boolean; progressive?: boolean; signal?: AbortSignal; onSkipped?(info: MediaInfo, error: unknown): void } = {}) {
     const document = parseWorkspace(value);
     await this.run('restoreWorkspace', { tracks: document.tracks.length, marks: document.marks.length }, (sessionCurrent, sessionSignal) => this.configuration.run(async previousConfiguration => {
-      const progressive = options.progressive && options.skipUnavailable && this.tracks.size === 0;
-      const controller = new AbortController();
-      const cancel = () => controller.abort(new DOMException('工作区导入已取消。', 'AbortError'));
-      const signals = [sessionSignal, controller.signal];
-      if (options.signal) signals.push(options.signal);
-      const signal = AbortSignal.any(signals);
+      const signal = options.signal ? AbortSignal.any([sessionSignal, options.signal]) : sessionSignal;
       const current = () => sessionCurrent() && !signal.aborted;
       signal.throwIfAborted();
       const next = new Map<Slot, Track>(); let committed = false;
-      const previousChannel = this.configuration.channel;
+      const previousChannel = getPresentationChannel();
       const retained = [...this.tracks].filter(([, track]) => !track.failure);
       const selected = new Map<Slot, DecodedFrame>();
+      const progressive = options.progressive && options.skipUnavailable && this.tracks.size === 0;
       try {
         if (document.comparison) this.configuration.apply({colorMode:document.comparison.colorMode,referenceDecode:document.comparison.referenceDecode,colorOutput:document.comparison.version===2?document.comparison.colorOutput:defaultColorOutput()});
-        this.configuration.setChannel(document.viewport.channel ?? 'rgb');
+        setPresentationChannel(document.viewport.channel ?? 'rgb');
         if (progressive) {
           // Publish the document without inventing tracks for unopened sources.
           this.catalog = new Map(document.media.map(info => [info.id, info]));
           this.tracks = new Map();
           this.order = [...document.tracks.map(track => track.slot), ...SLOTS.filter(slot => !document.tracks.some(track => track.slot === slot))];
-          this.annotations.replace(document.marks); this.playback.resetMeasurements(); this.positionUs = document.positionUs;
+          this.marks = document.marks; this.measurements = null; this.positionUs = document.positionUs;
           this.emit();
         }
         await this.onColorModeChange?.();
@@ -1141,9 +1256,8 @@ export class ReviewSession {
           let source: MediaSource | undefined;
           const status: MediaLoadStatus | undefined = progressive ? { name: info.name, slot: track.slot, stage: 'queued', state: 'loading', startedAt: Date.now(), targetPtsUs: Math.max(0, document.positionUs - track.offsetUs) } : undefined;
           const progress: MediaOpenProgress = stage => { if (status && current() && !signal.aborted) { status.stage = stage; this.emit(); } };
-          const detach = status && this.incoming.register(status, signal, cancel);
+          if (status) { this.mediaLoad = status; this.abortIncoming = () => this.decodeAbort?.abort(new DOMException('工作区导入已取消。', 'AbortError')); this.emit(); }
           try {
-            if (status) this.emit();
             progress('inspect');
             source = await this.openCandidate((signal, progress, configuration) => open(info, signal, progress, configuration), signal, progress);
             if (status) {
@@ -1161,9 +1275,7 @@ export class ReviewSession {
             next.set(track.slot, { source, frame: null, offsetUs: track.offsetUs, visible: track.visible, sourceGen: ++this.nextSourceGen });
             if (progressive) {
               if (!current() || signal.aborted) throw new DOMException('工作区导入已取消。', 'AbortError');
-              this.draw(track.slot, frame);
-              signal.throwIfAborted();
-              recordPresentedFrame(source, frame);
+              this.draw(track.slot, frame); recordPresentedFrame(source, frame);
               this.tracks.get(track.slot)?.source.dispose();
               const restoredTrack = next.get(track.slot)!; restoredTrack.frame = this.frameInfo(frame);
               this.tracks.set(track.slot, restoredTrack);
@@ -1172,13 +1284,9 @@ export class ReviewSession {
               status!.state = 'complete'; status!.finishedAt = Date.now(); this.emit();
             }
           } catch (error) {
-            // A progressive peer already committed to the session is never a failed candidate.
-            if (source && this.tracks.get(track.slot)?.source === source) throw error;
-            next.delete(track.slot);
             source?.dispose();
             if (!options.skipUnavailable || signal.aborted || !current()) throw error;
-            selected.get(track.slot)?.close();
-            selected.delete(track.slot);
+            selected.get(track.slot)?.close(); selected.delete(track.slot); next.delete(track.slot);
             log.warn('session', '工作区片源恢复失败，已跳过', { slot: track.slot, name: info.name,
               sourceKind: info.source ? 'library' : 'local', sourceId: info.source?.id, reason: (error as { kind?: string })?.kind,
               httpStatus: (error as { status?: number })?.status, error: errorText(error) });
@@ -1186,11 +1294,11 @@ export class ReviewSession {
             if (progressive) {
               status!.state = 'error'; status!.error = errorText(error); status!.finishedAt = Date.now(); this.emit();
             }
-          } finally { detach?.(); }
+          }
         }
         const duration = Math.max(0, ...[...next.values()].map(t => t.source.info.durationUs + t.offsetUs));
         await this.drawAt(Math.min(document.positionUs, Math.max(0, duration - 1)), current, next, () => {
-          this.playback.release('restore');
+          this.releaseReaders('restore');
           for (const track of this.tracks.values()) if (!track.failure && ![...next.values()].some(candidate => candidate.source === track.source)) track.source.dispose();
           this.tracks = next; this.order = [...next.keys(), ...SLOTS.filter(slot => !next.has(slot))];
           this.catalog = new Map(document.media.map(info => [info.id, info]));
@@ -1198,8 +1306,8 @@ export class ReviewSession {
             this.catalog.set(track.source.info.id, track.source.info);
             track.source.onInfoChange = () => { if ([...this.tracks.values()].some(t => t.source === track.source)) this.emit(); };
           }
-          this.annotations.replace(document.marks); this.playback.resetMeasurements(); this.pruneCatalog(); committed = true;
-          this.incoming.status = null;
+          this.marks = document.marks; this.measurements = null; this.pruneCatalog(); committed = true;
+          this.mediaLoad = null;
           // URI restoration commits the same verified first frame as an open.
           // Offer before drawAt releases it; no extra decode or seek for covers.
           for (const [slot, track] of next) {
@@ -1209,7 +1317,7 @@ export class ReviewSession {
         }, selected, undefined, signal);
       } catch (error) {
         if (progressive) throw error; // Successfully presented peers remain usable after cancellation.
-        this.configuration.apply(previousConfiguration);this.configuration.setChannel(previousChannel);
+        this.configuration.apply(previousConfiguration);setPresentationChannel(previousChannel);
         const rollbackErrors = await this.rollbackPresentation(retained, current, signal, error, '工作区');
         if (rollbackErrors.length && !(error instanceof Error && error.name === 'AbortError'))
           throw new AggregateError([error, ...rollbackErrors], `${errorText(error)}；${rollbackErrors.map(errorText).join('；')}`);
@@ -1217,17 +1325,18 @@ export class ReviewSession {
       } finally {
         for (const frame of selected.values()) frame.close();
         if (!committed) for (const [slot, track] of next) if (!progressive || this.tracks.get(slot)?.source !== track.source) track.source.dispose();
+        if (progressive && current()) { this.abortIncoming = undefined; if (signal.aborted && this.mediaLoad?.state === 'loading') { this.mediaLoad.state = 'cancelled'; this.mediaLoad.finishedAt = Date.now(); } }
       }
     }));
     return this.getState();
   }
   private comparisonConditions(): ComparisonConditions {
-    return currentComparisonConditions(this.configuration.snapshot());
+    return currentComparisonConditions();
   }
   exportReview() {
     return structuredClone({ schema: 'voidplayer-web-review', version: 1, generatedAt: new Date().toISOString(),
       mediaIdentity: 'session-uuid-and-file-metadata-not-content-hash',
-      frameEvidence: 'decoded-and-drawn-to-canvas', color: currentColorEvidence(this.configuration.snapshot()),
+      frameEvidence: 'decoded-and-drawn-to-canvas', color: currentColorEvidence(),
       comparison: this.comparisonConditions(), comparisonScope: 'export-time', markComparisonConditions: 'not-recorded',
       alignment: [...this.tracks].map(([slot,t])=>({slot,mediaId:t.source.info.id,offsetUs:t.offsetUs})),
       timeMapping:'sessionUs = normalizedMediaUs + offsetUs; source PTS retained separately',
@@ -1235,14 +1344,13 @@ export class ReviewSession {
   }
   async dispose() {
     this.cancelLoad(); this.pause();this.bitstream.dispose();this.frameListeners.clear();this.presentedFrames.clear();
-    this.playback.release('dispose');
+    this.releaseReaders('dispose');
     // pagehide cannot await the session queue. Terminate owned workers and
     // audio synchronously, while the departing document can still run cleanup.
     for (const t of this.tracks.values()) if (!t.failure) t.source.dispose();
     this.inspectTrackMetadata(null);
     this.audioSlot = null; this.audioSource = undefined; this.audioOutput.dispose();
     this.tracks.clear();
-    this.annotations.dispose();
     this.listeners.clear();
     this.progressListeners.clear();
     await this.queue.catch(() => {});

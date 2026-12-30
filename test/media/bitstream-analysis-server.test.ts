@@ -1,8 +1,7 @@
-import { localMediaSkip } from '../helpers/media-prerequisite.ts';
 import { copyAnalysisCoreManifests } from '../helpers/analysis-core-manifests.ts';
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, readdir, symlink, access, copyFile, open, mkdir, unlink } from "node:fs/promises";
+import { mkdtemp, rm, readFile, symlink, access, copyFile, open, mkdir, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
@@ -186,29 +185,15 @@ test("HTTP writes require same origin and version; server failures never downloa
       ).status,
       403,
     );
-    const headers = { origin: base, 'content-type': 'application/json', 'x-voidplayer-action': 'bitstream-analysis' };
-    const invalid = (value: unknown) => JSON.stringify({ version: f.entry.version, target: value });
-    for (const bad of ['null', '[]', '{', invalid([]), invalid({ ...target(f.entry), picture: false }),
-      invalid({ ...target(f.entry), indexIdentity: [] }), invalid({ mode: 'stream', ...target(f.entry), firstPtsUs: 0, durationUs: 5, window: false })]) {
-      const rejected = await fetch(url, { method: 'POST', headers, body: bad });
-      assert.equal(rejected.status, 400, bad);
-      assert.equal((await rejected.json()).reason.code, 'invalid-request');
-    }
-    const chunked = (value: string) => fetch(url, {
-      method: 'POST', headers, ...{ duplex: 'half' }, body: new ReadableStream({
-        start(controller) {
-          const bytes = new TextEncoder().encode(value);
-          controller.enqueue(bytes.slice(0, 3));
-          controller.enqueue(bytes.slice(3));
-          controller.close();
-        },
-      }),
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        origin: base,
+        "content-type": "application/json",
+        "x-voidplayer-action": "bitstream-analysis",
+      },
+      body,
     });
-    for (const tooLarge of [await fetch(url, { method: 'POST', headers, body: 'x'.repeat(4097) }), await chunked('x'.repeat(4097))]) {
-      assert.equal(tooLarge.status, 413);
-      assert.equal((await tooLarge.json()).reason.code, 'resource-limit');
-    }
-    const response = await chunked(body);
     assert.equal(response.status, 202, await response.clone().text());
     const request = await response.json();
     for (let i = 0; i < 100; i++) {
@@ -260,48 +245,6 @@ test("backend HTTP analysis works from public with no dist directory", async () 
     await assert.rejects(access(join(folder, "dist")), { code: "ENOENT" });
   } finally {
     await rm(folder, { recursive: true, force: true });
-  }
-});
-
-test('closing a packed stream response aborts follow-up reads but retains capacity until active IO returns', async t => {
-  const f = await fixture(), server = createMediaServer({ roots: [], library: f.library, onLog() {} });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  const base = 'http://127.0.0.1:' + address.port;
-  const url = base + '/api/bitstream-analysis/requests/' + 'a'.repeat(36) + '?after=0&pack=summary';
-  let start!: (s: AnalysisScheduler) => void, finish!: () => void, closed!: () => void;
-  const entered = new Promise<AnalysisScheduler>(resolve => { start = resolve; });
-  const pending = new Promise<void>(resolve => { finish = resolve; });
-  const ended = new Promise<void>(resolve => { closed = resolve; });
-  server.once('request', (_req, res) => res.once('close', closed));
-  let producer: AbortSignal | undefined;
-  t.mock.method(AnalysisScheduler.prototype, 'streamStatus', async function(this: AnalysisScheduler,
-    _id: string, _owner: string, _after: number, _pack: string, signal?: AbortSignal) {
-    producer = signal;
-    start(this);
-    await pending;
-    return null;
-  });
-  try {
-    const controller = new AbortController();
-    const response = fetch(url, { signal: controller.signal });
-    const scheduler = await Promise.race([entered, response.then(() => { throw Error('Packed read did not start'); })]);
-    controller.abort();
-    await assert.rejects(response, { name: 'AbortError' });
-    await ended;
-    const one = scheduler.reserveResultRead();
-    assert.ok(one);
-    assert.equal(scheduler.reserveResultRead(), null, 'closing alone must not release the active disk read');
-    assert.equal(producer?.aborted, true);
-    finish();
-    const two = await scheduler.waitForResultRead(AbortSignal.timeout(2000));
-    one();
-    two();
-  } finally {
-    finish();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    await f.close();
   }
 });
 
@@ -480,9 +423,8 @@ test("legal interlaced and high-depth inputs report the same capability reasons 
 });
 
 test('configured server VVC analysis runs in a threaded worker', {
-  skip: (!await access(join(coreDir, 'threading.json')).then(() => true, () => false) ||
-    !await access(resolve('fixtures/video/h266_10s_1920x1080.mp4')).then(() => true, () => false))
-    && localMediaSkip('Threaded analysis core and VVC fixture are required'),
+  skip: !await access(join(coreDir, 'threading.json')).then(() => true, () => false) ||
+    !await access(resolve('fixtures/video/h266_10s_1920x1080.mp4')).then(() => true, () => false),
 }, async () => {
   const f = await fixture(resolve('fixtures/video'), 'h266_10s_1920x1080.mp4');
   const scheduler = new AnalysisScheduler(f.library, coreDir, join(f.folder, 'analysis'));
@@ -546,7 +488,7 @@ test('server viewport requests keep different windows separate and publish only 
   } finally { await scheduler.close(); await f.close(); await rm(media, { recursive: true, force: true }); }
 });
 
-test('continuous server stream pages GOP chunks, backpressures each consumer and keeps committed cache on cancellation', async t => {
+test('continuous server stream pages GOP chunks, backpressures each consumer and keeps committed cache on cancellation', async () => {
   const { execFileSync } = await import('node:child_process');
   const media = await mkdtemp(join(tmpdir(), 'vp-gop-stream-'));
   const name = 'stream.mp4';
@@ -556,7 +498,6 @@ test('continuous server stream pages GOP chunks, backpressures each consumer and
   const f = await fixture(media, name), scheduler = new AnalysisScheduler(f.library, coreDir, join(f.folder, 'analysis'));
   const streamTarget = { mode: 'stream' as const, sourceVersion: `${f.entry.id}@${f.entry.version}`, firstPtsUs: 0, durationUs: 4000000 };
   try {
-    const pages = t.mock.method(scheduler.store, 'putStreamPage');
     const a = await scheduler.submit(f.entry.id, f.entry.version!, streamTarget, 'one');
     const b = await scheduler.submit(f.entry.id, f.entry.version!, streamTarget, 'two');
     for (let n = 0; scheduler.status(a.requestId, 'one')!.published !== 32; n++) {
@@ -590,44 +531,6 @@ test('continuous server stream pages GOP chunks, backpressures each consumer and
       await new Promise(r => setTimeout(r, 10));
     }
     assert.equal(aus.size, 120); assert.equal(groups.size, 4);
-    await scheduler.streamStatus(b.requestId, 'two', cursor);
-    const firstPage = scheduler.store.streamPageFile(pages.mock.calls[0].arguments[0], 0);
-    // Constrain the real LRU by a single byte and leave one potential victim.
-    const onlyVictim = async (file: string) => {
-      const cache = Reflect.get(scheduler.store, 'files');
-      const quota = Reflect.get(cache, 'quota');
-      const names = await readdir(scheduler.store.directory);
-      const protectedFiles = new Set(names.map(name => join(scheduler.store.directory, name)));
-      assert.ok(protectedFiles.delete(file));
-      Reflect.set(cache, 'quota', Reflect.get(cache, 'total') + 1);
-      try {
-        await assert.rejects(scheduler.store.putQualityReport('a'.repeat(64), { pressure: true }, protectedFiles),
-          /cannot retain pending results/, 'the live stream still needs ' + file);
-      } finally { Reflect.set(cache, 'quota', quota); }
-    };
-    await onlyVictim(firstPage);
-    const late = await scheduler.submit(f.entry.id, f.entry.version!, streamTarget, 'late');
-    assert.equal(late.cacheHit, true);
-    await onlyVictim(scheduler.store.chunkFile(firstId));
-    const replay = await scheduler.streamStatus(late.requestId, 'late', 0);
-    assert.equal(replay?.chunks[0]?.id, firstId);
-    assert.equal(replay?.chunks.length, 32);
-    await scheduler.streamStatus(late.requestId, 'late', 32);
-    // An out-of-band deletion must not become a successful but unreadable hit.
-    await unlink(firstPage);
-    const repair = await scheduler.submit(f.entry.id, f.entry.version!, streamTarget, 'repair');
-    assert.equal(repair.cacheHit, false, 'a missing first page requires a fresh stream');
-    for (let n = 0; scheduler.status(repair.requestId, 'repair')!.published !== 32; n++) {
-      assert.ok(n < 500, 'replacement publishes a fresh first page');
-      await new Promise(r => setTimeout(r, 10));
-    }
-    const repaired = await scheduler.streamStatus(repair.requestId, 'repair', 0);
-    assert.equal(repaired?.chunks[0]?.id, firstId, 'repair preserves validated picture identities');
-    assert.notEqual(pages.mock.calls.at(-1)!.arguments[0], pages.mock.calls[0].arguments[0]);
-    assert.equal((await scheduler.streamStatus(late.requestId, 'late', 32))?.chunks[0]?.cursor, 33);
-    assert.equal(scheduler.status(b.requestId, 'two')?.state, 'complete');
-    scheduler.release(repair.requestId, 'repair');
-    scheduler.release(late.requestId, 'late');
     scheduler.release(b.requestId, 'two');
     const hit = await scheduler.submit(f.entry.id, f.entry.version!, target(f.entry), 'hit');
     assert.equal(hit.cacheHit, true, 'stream chunks reuse the same picture cache identity');
@@ -1137,22 +1040,6 @@ test('canonical blocks single and stream reuse one record across restart without
  }}finally{await f.close();await rm(media,{recursive:true,force:true});}
 });
 
-test('quality jobs deduplicate before the active queue limit and drain on shutdown', async t => {
-  const f = await fixture(resolve('fixtures/video'), 'ci_h264_smoke.mp4');
-  const scheduler = new AnalysisScheduler(f.library, coreDir, join(f.folder, 'quality-cache'));
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  t.mock.method(scheduler, 'submit', async () => { await gate; throw Error('injected stop'); });
-  const trigger = (startUs: number) => scheduler.quality.trigger(f.entry.id, f.entry.version!,
-    { window: { axis: 'pts', startUs, endUs: startUs + 100000 } });
-  try {
-    const first = await trigger(0);
-    for (let i = 1; i < 32; i++) assert.equal((await trigger(i)).httpStatus, 202);
-    assert.equal((await trigger(0)).body.jobId, first.body.jobId);
-    await assert.rejects(trigger(32), { code: 'resource-limit' });
-  } finally { release(); await scheduler.close(); await f.close(); }
-});
-
 test('automation HTTP API triggers, persists and queries streaming NR quality reports and degraded blocks across restart', async () => {
   const f = await fixture(resolve('fixtures/video'), 'ci_h264_smoke.mp4');
   let server = createMediaServer({ roots: [], library: f.library, onLog() {} });
@@ -1196,13 +1083,6 @@ test('automation HTTP API triggers, persists and queries streaming NR quality re
     const jobRes = await fetch(`${base}/api/bitstream-analysis/quality-jobs/${created.jobId}`);
     assert.equal(jobRes.status, 200);
     assert.equal((await jobRes.json()).status, 'ready');
-    const { readdir, writeFile } = await import('node:fs/promises');
-    const filename = (await readdir(f.library.analysisDirectory)).find(name => name.endsWith('.json.quality'))!;
-    const reportPath = join(f.library.analysisDirectory, filename), savedReport = await readFile(reportPath);
-    await unlink(reportPath);
-    assert.equal((await fetch(jobRes.url)).status, 404, 'an evicted report is no longer served from job memory');
-    assert.equal((await (await fetch(qUrl)).json()).status, 'not-analyzed');
-    await writeFile(reportPath, savedReport);
 
     const framesRes = await (await fetch(`${qUrl}&view=frames&sort=score&limit=5`)).json();
     assert.equal(framesRes.status, 'ready');

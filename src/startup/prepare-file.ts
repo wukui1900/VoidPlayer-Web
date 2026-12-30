@@ -36,8 +36,7 @@ export function prepareFirstFile(file: File, lifecycle: AbortSignal, initial: De
       onProgress?.(latestStage);
       const frame = await abortableLoad(source.frameAt(0), signal, late => late.close());
       if (signal.aborted) { frame.close(); signal.throwIfAborted(); }
-      owned = offerVerifiedFrame(source, frame);
-      return owned;
+      return offerVerifiedFrame(source, frame);
     } catch (error) {
       release();
       detachLifecycle();

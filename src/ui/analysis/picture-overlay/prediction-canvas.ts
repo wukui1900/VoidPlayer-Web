@@ -1,4 +1,3 @@
-import { aligned } from './block-paint.ts';
 import type { PresentedFrameToken } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { PresentationGeometry } from '../../../presentation/presentation-surface.ts';
 import { codedToViewport } from './geometry.ts';
@@ -19,43 +18,6 @@ export interface PredictionOverlayOptions {
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
-
-/** Drop an underlying mode fill only when a complete set of opaque
- * predictions covers it. At fractional edges the base still contributes
- * through canvas antialiasing. Each decoded partition lies on a 4x4 grid. */
-export function predictionCoverage(
-  options: PredictionOverlayOptions & { interTools?: boolean }, geometry: Pick<PresentedFrameToken['geometry'], 'visibleRect' | 'rotation'>, rect: Rect, dpr: number,
-) {
-  const intra = options.intraDirections && options.plane === 'Y' ? options.intraFrame : null;
-  const inter = options.interTools ? options.interFrame : null;
-  if (!intra && !inter) return null;
-  const { visibleRect: crop, rotation } = geometry;
-  const rotated = rotation === 90 || rotation === 270;
-  const dx = rect.width * dpr / (rotated ? crop.height : crop.width);
-  const dy = rect.height * dpr / (rotated ? crop.width : crop.height);
-  if (![rect.x * dpr, rect.y * dpr, rect.width * dpr, rect.height * dpr, 4 * dx, 4 * dy,
-    (rotated ? crop.y : crop.x) * dx, (rotated ? crop.x : crop.y) * dy].every(aligned)) return null;
-  const point = { x: 0, y: 0 };
-  return (block: Rect & { mode: string }) => {
-    const isIntra = block.mode === 'intra';
-    const frame = isIntra ? intra : inter;
-    if (!frame || block.x + block.width > frame.width || block.y + block.height > frame.height) return false;
-    // Walk across each strip using the existing hit map. Shorter records
-    // split the next strip, so holes within a subdivided CU stay visible.
-    const right = block.x + block.width, bottom = block.y + block.height;
-    for (point.y = block.y; point.y < bottom;) {
-      let next = bottom;
-      for (point.x = block.x; point.x < right;) {
-        const r = isIntra ? intra!.recordAt('Y', point) : inter!.recordAt(point);
-        if (!r) return false;
-        next = Math.min(next, r.y + r.height);
-        point.x = r.x + r.width;
-      }
-      point.y = next;
-    }
-    return true;
-  };
-}
 
 function projectRect(
   rx: number,

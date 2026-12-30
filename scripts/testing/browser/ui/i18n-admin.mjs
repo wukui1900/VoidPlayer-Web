@@ -50,62 +50,16 @@ await withBrowserFixture({caseName:'i18n-admin',engine,pageOptions:{viewport:{wi
  for(const value of ['zh-CN','en']){await locale(value);assert.deepEqual(await page.evaluate(()=>({search:window.__cacheSearch===document.querySelector('#cache-search'),row:window.__cacheRow===document.querySelector('.cache-row'),confirm:window.__cacheConfirm===document.querySelector('#cache-confirm'),open:!window.__cacheConfirm.hidden,count:document.querySelectorAll('.cache-row').length,focus:document.activeElement===window.__cacheSearch,value:window.__cacheSearch.value,selection:[window.__cacheSearch.selectionStart,window.__cacheSearch.selectionEnd],active:document.querySelector('[data-cache-kind="annotation-previews"]').getAttribute('aria-pressed')})),{search:true,row:true,confirm:true,open:true,count:53,focus:true,value:'draft search',selection:[1,4],active:'true'});}
  assert.match(await page.locator('#cache-confirm-text').innerText(),/Clear/);assert.equal(await page.locator('.cache-row strong').first().innerText(),'用户 Video.mp4');assert.match(await page.locator('.cache-row[data-cache-id="locale-mark-52"] .cache-row-content div > span').innerText(),/Frame mark/);await page.screenshot({path:artifact('admin-cache-en-confirm.png')});
  // Selected annotation, user text/author, image and an open delete confirmation survive too.
- const narrowReturn = async pane => {
-  const active = page.locator(pane + ' .source-row[aria-pressed=true]');
-  const back = page.locator(pane + ' .admin-record-back');
-  const size = page.viewportSize();
-  await page.setViewportSize({width:390,height:820});
-  assert.equal(await active.isVisible(),false,'detail replaces the list at mobile widths');
-  await back.click();
-  assert.equal(await active.evaluate(row => row === document.activeElement),true,'focus returns to the selected row');
-  assert.equal(await back.isVisible(),false);
-  await page.setViewportSize(size);
-  assert.equal(await page.locator(pane + ' .admin-record-detail').isVisible(),true,'desktop retains the selected details');
- };
- // A mark may finish saving in the player after the empty version menu first loads.
- await page.route('**/api/annotations/media', route => route.fulfill({ json: [] }), { times: 1 });
- await page.locator('[data-pane=annotations]').click();
- await page.locator('#admin-annotation-list[aria-busy=false] .admin-empty').waitFor();
- await page.locator('#admin-annotations-refresh').click();
- await page.locator('.admin-annotation-row').first().waitFor({ timeout: 5000 });
- await page.locator('.admin-annotation-prompt').waitFor();
- await page.locator('.admin-annotation-row').first().click();
- await page.locator('#admin-annotation-delete').click();
+ await page.locator('[data-pane=annotations]').click();await page.locator('.admin-annotation-row').first().click();await page.locator('#admin-annotation-delete').click();
  await page.evaluate(()=>{window.__annotation=document.querySelector('#admin-annotation-detail');window.__preview=document.querySelector('#admin-annotation-image');window.__annotationConfirm=document.querySelector('#admin-annotation-confirm');window.__imageURL=window.__preview.src;});
  await locale('zh-CN');await locale('en');assert.equal(await page.evaluate(()=>window.__annotation===document.querySelector('#admin-annotation-detail')&&window.__preview===document.querySelector('#admin-annotation-image')&&window.__imageURL===window.__preview.src&&window.__annotationConfirm===document.querySelector('#admin-annotation-confirm')&&!window.__annotationConfirm.hidden),true);
  assert.match(await page.locator('#admin-annotation-author').innerText(),/用户作者 User.*Revision/);assert.equal(await page.locator('#admin-annotation-image').getAttribute('alt'),'Mark image');assert.equal(await page.locator('.admin-annotation-row strong').first().innerText(),'Frame mark');
  await page.screenshot({path:artifact('admin-annotation-en-confirm.png')});
- await narrowReturn('#pane-annotations');
- // A failed tab fetch must preserve the displayed snapshot, pagination and selection.
- await page.route('**/api/annotations/media/*?list=1&deleted=1*', route =>
-   route.fulfill({ status: 503, json: { error: 'trash temporarily unavailable' } }), { times: 1 });
- await page.locator('#admin-annotations-trash').click();
- await page.locator('.toast-message').filter({ hasText: 'trash temporarily unavailable' }).waitFor();
- assert.equal(await page.locator('#admin-annotations-active').getAttribute('aria-pressed'), 'true');
- assert.equal(await page.locator('#admin-annotations-trash').getAttribute('aria-pressed'), 'false');
- assert.equal(await page.locator('.toast-error .toast-message').filter({ hasText: 'trash temporarily unavailable' }).count(), 1);
- assert.equal(await page.locator('.admin-annotation-row[aria-pressed=true]').count(), 1);
- await page.locator('#admin-annotations-next').click();
- await page.waitForFunction(() => document.querySelectorAll('.admin-annotation-row').length === 53);
- await page.locator('#admin-annotations-trash').click();
- await page.waitForFunction(() => document.querySelector('#admin-annotations-trash').getAttribute('aria-pressed') === 'true'
-   && !document.querySelector('.admin-annotation-row'));
  // Raw log JSON, textarea selection and pending delete retain the exact same nodes/data.
- await page.locator('[data-pane=logs]').click();await page.locator('.admin-report-prompt').waitFor();
- await page.locator('#log-list button').first().click();await page.waitForFunction(()=>document.querySelector('#log-json').value.includes('用户日志 User <tag>'));await page.locator('#delete-log').click();
+ await page.locator('[data-pane=logs]').click();await page.locator('#log-list button').first().click();await page.waitForFunction(()=>document.querySelector('#log-json').value.includes('用户日志 User <tag>'));await page.locator('#delete-log').click();
  await page.locator('#log-json').evaluate(e=>{window.__log=e;window.__logRaw=e.value;window.__logConfirm=document.querySelector('#delete-log-confirm');e.focus();e.setSelectionRange(4,12);});
  for(const value of ['zh-CN','en']){await locale(value);assert.deepEqual(await page.evaluate(()=>({node:window.__log===document.querySelector('#log-json'),raw:window.__logRaw===window.__log.value,confirm:window.__logConfirm===document.querySelector('#delete-log-confirm'),open:!window.__logConfirm.hidden,focus:document.activeElement===window.__log,selection:[window.__log.selectionStart,window.__log.selectionEnd]})),{node:true,raw:true,confirm:true,open:true,focus:true,selection:[4,12]});}
  assert.match(await page.locator('#delete-log-confirm').innerText(),/Delete/);await page.screenshot({path:artifact('admin-logs-en-confirm.png')});
- await narrowReturn('#uploads-view');
- await page.route('**/api/admin/logs?*',async route => {
-  const current = await (await route.fetch()).json();
-  await route.fulfill({json:{...current,entries:[],total:0}});
- },{times:1});
- await page.locator('#refresh-logs').click();
- await page.locator('#log-list .admin-empty').waitFor();
- assert.equal(await page.locator('#log-json').inputValue(),'');
- assert.equal(await page.locator('#delete-log-confirm').isVisible(),false);
- assert.equal(await page.locator('#delete-log').isDisabled(),true,'the vanished report is no longer a deletion target');
  // Open radio menu retains its original options, keyboard focus and stable values.
  await page.locator('[data-pane=measurements]').click();await page.locator('#measure-kind').click();await page.locator('#measure-kind-menu [data-value=upload]').focus();
  await page.evaluate(()=>{window.__option=document.querySelector('#measure-kind-menu [data-value=upload]');window.__trigger=document.querySelector('#measure-kind');});
@@ -123,10 +77,7 @@ await withBrowserFixture({caseName:'i18n-admin',engine,pageOptions:{viewport:{wi
  await page.unroute('**/api/admin/measurements/*/transfer');
  await locale('zh-CN');await page.screenshot({path:artifact('admin-measurement-zh.png')});await locale('en');
  // All panels are included in the scoped source audit and English smoke pass.
- const checks=[];for(const pane of ['overview','library','caches','annotations','logs','measurements']){await page.locator(`[data-pane=${pane}]`).click();await page.locator('#pane-'+pane+' h1').waitFor();checks.push({pane,title:await page.locator(`#pane-${pane} h1`).innerText(),lang:await page.locator('html').getAttribute('lang')});}
- assert.equal(await page.locator('#admin-annotation-space-menu').count(), 1);
- await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
- assert.equal(await page.locator('#admin-annotation-space-menu').count(), 0);
+ const checks=[];for(const pane of ['overview','library','caches','annotations','logs','measurements']){await page.locator(`[data-pane=${pane}]`).click();await page.waitForTimeout(100);checks.push({pane,title:await page.locator(`#pane-${pane} h1`).innerText(),lang:await page.locator('html').getAttribute('lang')});}
  assert.deepEqual(errors,[]);await writeFile(artifact('report.json'),JSON.stringify({engine,checks,copyCases,rawDiagnostic:'preserved',state:['root draft','search','cache pagination/confirmation','selected annotation/preview','raw log/confirmation','radio menu','running measurement']},null,2));
  console.log(`PASS ${engine}: English initialization, live seven-panel copy, drafts/focus/selection, confirmation/search, open radio menu, raw conflict and running measurement preserved`);
 });

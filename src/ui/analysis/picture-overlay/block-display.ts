@@ -1,6 +1,5 @@
 import type { VvcBlock } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { InterFrame } from './inter-prediction.ts';
-import { blockCursor } from '../../../../shared/analysis/bitstream/block-records.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import { analyzeBlockQuality, QUALITY_SEVERITIES, QUALITY_THRESHOLDS } from '../../../../shared/analysis/bitstream/quality.ts';
 import type { BlockTemporalHint, QualitySeverity } from '../../../../shared/analysis/bitstream/quality.ts';
@@ -151,9 +150,7 @@ export function blockColor(dimension: Dimension, key: string) {
 export function summarizeBlocks(frame: ReadonlyAnalysisResult, temporal?: BlockTemporalHint | null) {
   const maps = { modes: new Map<string, Bin>(), sizes: new Map<string, Bin>(), qp: new Map<string, Bin>(), depth: new Map<string, Bin>(),
     bits: new Map<string, Bin>() };
-  const read = blockCursor(frame.blocks);
-  for (let i = 0; i < frame.blocks.length; i++) {
-    const block = read(i);
+  for (const block of frame.blocks) {
     for (const dimension of ['modes', 'sizes', 'qp', 'depth', 'bits'] as const) {
       const key = blockKey(block, dimension);
       if (key === null) continue;

@@ -23,7 +23,6 @@ export function installLibraryColumns(viewport: HTMLElement, host: HTMLElement, 
   manageLink?: HTMLElement;
   fingerprint?(item:SourceItem,home:boolean): string;
   more(): void;
-  afterColumnRead?(): void;
   localizeRow(row:HTMLElement,item:SourceItem,home:boolean): void;
 }) {
   const records = new Map<string,Record>(), columns = new Map<string,Column>();
@@ -95,12 +94,7 @@ export function installLibraryColumns(viewport: HTMLElement, host: HTMLElement, 
       if (record.sequence === ticket && !controller.signal.aborted && !signal.aborted) {
         record.pending = undefined;
         const visibleColumn = columns.get(keyOf(record.scope));
-        if (visibleColumn) {
-          visibleColumn.signature = '';
-          renderColumn(visibleColumn);
-          visibleColumn.frame.setAttribute('aria-busy','false');
-          options.afterColumnRead?.();
-        }
+        if (visibleColumn) {visibleColumn.signature = ''; renderColumn(visibleColumn); visibleColumn.frame.setAttribute('aria-busy','false');}
         schedule();
       }
     }

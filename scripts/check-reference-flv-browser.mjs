@@ -22,7 +22,6 @@ const tag = (data, time) => { const size = Buffer.alloc(4); size.writeUInt32BE(1
 async function fixture(codec) {
   const file = path.join(root, `${codec}.mp4`);
   execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=25', '-t', '3', '-an',
-    '-vf', 'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
     '-c:v', codec === 'h264' ? 'libx264' : codec === 'hevc' ? 'libx265' : av1Encoder, '-threads', '1',
     ...(codec === 'av1' ? (av1Encoder === 'libaom-av1' ? ['-cpu-used', '8'] : ['-preset', '12', '-crf', '45']) : ['-preset', 'ultrafast']), '-g', '25', '-bf', '0',
     '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
@@ -53,18 +52,6 @@ try {
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(() => {
       localStorage.setItem('voidplayer.color-mode', 'reference');
-      const post = Worker.prototype.postMessage;
-      const pending = new WeakMap();
-      window.witnesses = [];
-      Worker.prototype.postMessage = function(message, ...rest) {
-        if (message?.type === 'reference-witness') {
-          const data = { core: new URL(message.glueURL).pathname.split('/').at(-1), threads: message.threads, reads: 0 };
-          pending.set(this, data);
-          window.witnesses.push(data);
-        }
-        if (message?.type === 'at' && pending.has(this)) pending.get(this).reads++;
-        return post.call(this, message, ...rest);
-      };
     });
     if (fault) await page.route(/\/assets\/(packet-worker|native-yuv-worker)-.*\.js$/, async route => {
       const response = await route.fetch(); let prefix = '';
@@ -90,12 +77,7 @@ try {
       assert.deepEqual((await call('get_review_session')).referenceDecode, { decoder: software ? 'software' : 'hardware', depth: 2 });
       if (local) {
         await page.locator('#file-A').setInputFiles({ name: 'renamed.bin', mimeType: 'application/octet-stream', buffer: await readFile(path.join(root, `${codec}.flv`)) });
-        await page.waitForFunction(() => {
-          const s = window.voidPlayer.getState();
-          return !s.busy && (s.tracks[0]?.frame || s.error || s.mediaLoad?.state === 'failed');
-        });
-        const localState = await call('get_review_session');
-        assert.ok(localState.tracks[0]?.frame, localState.error ?? JSON.stringify(localState.mediaLoad));
+        await page.waitForFunction(() => { const s = window.voidPlayer.getState(); return !s.busy && s.tracks[0]?.frame; });
       } else {
         const listing = await call('list_library');
         await loadLibraryItem({ id: listing.entries.find(e => e.name === `${codec}.flv`).id, slot: 'A' });
@@ -135,13 +117,9 @@ try {
             }catch(error){return {decoded,failure:failure??error.message};}
             finally{if(decoder&&decoder.state!=='closed')decoder.close();}
           },{...nativeProbes.get('av1'),codec:decisions.find(d=>d.reason==='capability-probe')?.codec});
-          const witnessFallback = logs.events.find(e => e.msg === '硬件首帧核验失败，复用共享容器索引并切换软件解码器')?.data ?? null;
-          const verifiedWitnessMismatch = engine === 'webkit' && reusedSoftwareWitness && inPlaceSoftwareFallback
-            && /^硬件原始平面未通过软件首帧核对：平面 [012] 的可见样本不一致/.test(witnessFallback?.error ?? '');
           verifiedNativeDecodeGap=!!av1NativeCapability.failure&&decisions.some(d=>d.reason==='native-failed');
-          assert.ok(verifiedNativeDecodeGap || verifiedWitnessMismatch,`AV1 admission failed despite a working independent decoder: ${JSON.stringify({av1NativeCapability,gate,witnessFallback,decisions})}`);
-          if (verifiedWitnessMismatch) console.log(`WITNESS REFUSAL ${engine} av1: ${JSON.stringify(witnessFallback)}, WASM fallback active`);
-          else console.log(`PLATFORM GAP ${engine} av1: independent VideoDecoder failed ${JSON.stringify(av1NativeCapability)}, WASM fallback active`);
+          assert.ok(verifiedNativeDecodeGap,`AV1 admission failed despite a working independent decoder: ${JSON.stringify({av1NativeCapability,gate,decisions})}`);
+          console.log(`PLATFORM GAP ${engine} av1: independent VideoDecoder failed ${JSON.stringify(av1NativeCapability)}, WASM fallback active`);
         }
         if (webkitAv1DecodeGap) console.log('PLATFORM GAP webkit av1: probe passed but first-frame decode failed, WASM fallback active');
         else if (inPlaceSoftwareFallback) console.log(`IN-PLACE FALLBACK ${codec}: shared FLV demux/index, no second software source open`);
@@ -157,26 +135,8 @@ try {
         };
         assert.ok(logs.events.some(failureMatches), 'fallback reports the actual admission failure');
       }
-      async function checkWitness(container, decoder) {
-        const actual = await page.evaluate(() => window.witnesses.at(-1));
-        if (!actual && decoder !== 'webcodecs') return;
-        console.log('Reference admission', container, decoder, JSON.stringify(actual));
-        assert.equal(actual?.core, 'voidplayer-core.js', 'a temporary witness does not start a pthread pool');
-        assert.equal(actual.threads, 1);
-        if (decoder === 'webcodecs') assert.equal(actual.reads, 1, 'first presentation consumes the certified native frame');
-      }
-      await checkWitness('flv', state.tracks[0].decoder);
       for (const ptsUs of [1000000, 0, 500000]) await call('seek_review', { ptsUs });
       assert.equal((await call('get_review_session')).tracks[0].frame.ptsUs, 480000);
-      if (!fault && !software && !local && codec === 'h264') {
-        // MP4 uses the normal threaded software fallback candidates. The
-        // one-frame admission probe must stay independent of that selection.
-        const listing = await call('list_library');
-        await call('remove_review_track', { slot: 'A' });
-        await page.evaluate(() => { window.witnesses = []; });
-        await loadLibraryItem({ id: listing.entries.find(e => e.name === 'h264.mp4').id, slot: 'A' });
-        await checkWitness('mp4', (await call('get_review_session')).tracks[0].decoder);
-      }
       if (!fault && !software && codec === 'av1' && !local) {
         if (!playbackBenchmarksEnabled) await verifyPlaybackPresentation(page);
         else {

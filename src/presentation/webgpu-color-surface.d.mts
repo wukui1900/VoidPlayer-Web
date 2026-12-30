@@ -14,7 +14,7 @@ export interface GpuSurface {
   outputConfiguration: { displayHdr: boolean; format: string; colorSpace: 'srgb' | 'display-p3'; toneMapping: 'standard' | 'extended' };
   errors: string[];
   setGeometry(geometry: PresentationGeometry | null, rotation?: number): void;
-  present(frame: VideoFrame | DecodedFrame, width?: number, height?: number, preview?: boolean, rotation?: number): void;
+  present(frame: VideoFrame | DecodedFrame, width?: number, height?: number, preview?: boolean): void;
   redrawChannel(): boolean;
   attachEnhancement(preview: PresentationEnhancement): { redraw(): void; detach(): void };
   captureSource(target: HTMLCanvasElement): HTMLCanvasElement;
@@ -24,5 +24,4 @@ export interface GpuSurface {
   clear(): void;
   dispose(): void;
 }
-export function createExternalSurface(canvas: HTMLCanvasElement, device?: unknown, mode?: string,
-  settings?: import('./presentation-channel.ts').PresentationSettings): Promise<GpuSurface>;
+export function createExternalSurface(canvas: HTMLCanvasElement, device?: unknown, mode?: string): Promise<GpuSurface>;

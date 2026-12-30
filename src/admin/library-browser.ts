@@ -1,8 +1,7 @@
-import { formatDate, onLanguageChange, t, msg } from '../i18n.ts';
+import { onLanguageChange, t, msg } from '../i18n.ts';
 import { installLibraryColumns } from '../ui/library-columns.ts';
 import { installLibraryBrowser } from '../ui/library-browser.ts';
 import { createLibraryFileRow, installLibraryListing, installLibraryViews, librarySurfaceShell, patchLibraryRow } from '../ui/library-view.ts';
-import { installLibraryAnnotationCounts } from '../ui/library-annotation-counts.ts';
 import { installLibraryThumbnails } from '../ui/library-thumbnails.ts';
 import { installLibraryFileMenu } from '../ui/library-file-menu.ts';
 import { libraryFileLink } from '../ui/library-link.ts';
@@ -30,14 +29,12 @@ export function installAdminLibraryBrowser(signal: AbortSignal, notify: (message
   };
   const menu = installLibraryFileMenu(list, act, notify, signal);
   const thumbnails = installLibraryThumbnails([list], signal);
-  installLibraryAnnotationCounts([list], signal);
   const browser = installLibraryBrowser({list,tools:find('source-tools'),foot,visible:() => active,view:views.button,
     nearEnd:() => views.mode()==='columns' ? !!columns?.nearEnd() : list.scrollHeight-list.scrollTop-list.clientHeight<180}, page => {
     render();
   }, signal, undefined, notify);
   const listing = installLibraryListing(listBody, {fileRow,navigate:browser.navigate,registerMount:menu.registerMount,collapsible:false,recent:false});
   columns = installLibraryColumns(list,columnsHost,signal,{fileRow:(item,home) => fileRow(item,false,home),navigate:browser.navigate,registerMount:menu.registerMount,more:browser.more,collapsible:false,recent:false,pathClass:'library-column-path',
-    afterColumnRead: () => selection?.sync(),
     localizeRow:(row,item,home) => patchLibraryRow(row,fileRow(item,true,home))});
   columns.setEnabled(views.mode()==='columns');
   selection=installLibrarySelection(host,list,signal,{navigate:browser.navigate,location:browser.appliedLocation,refresh:browser.load,closeMenu:menu.close,notify,
@@ -62,16 +59,6 @@ export function installAdminLibraryBrowser(signal: AbortSignal, notify: (message
     const disabled = !!offline || !item.library?.version || !!item.library?.state && item.library.state !== 'ready';
     const row = createLibraryFileRow(item, {home,offline,tooltip:item.name,readOnly:true,
       label:item.name, open:() => {}});
-    const modified = item.library?.lastModified && new Date(item.library.lastModified);
-    if (modified && Number.isFinite(modified.getTime())) {
-      const time = document.createElement('time');
-      time.className = 'source-meta-time admin-file-modified';
-      time.dateTime = modified.toISOString();
-      time.textContent = formatDate(modified);
-      time.dataset.tooltip = t(msg('adminLibrary.modifiedAt', '修改时间：{time}'), { time: time.textContent });
-      time.setAttribute('aria-label', time.dataset.tooltip);
-      row.querySelector('.source-meta-columns')!.append(time);
-    }
     if (!copyOnly) {
       rowEntries.set(row,item);
       thumbnails.attach(row,item);
@@ -100,7 +87,6 @@ export function installAdminLibraryBrowser(signal: AbortSignal, notify: (message
       patchLibraryRow(row,fresh);
     }
     listing.localize(browser.page(),browser.isRoot(),browser.filter()); columns.localize();
-    selection?.sync();
   },signal);
   signal.addEventListener('abort', () => {cancelAnimationFrame(footFrame); footSize.disconnect();}, {once:true});
   return {activate(value: boolean) {

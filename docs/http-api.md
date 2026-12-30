@@ -73,7 +73,6 @@ Content-Type: application/json
 | POST | `/api/identity` | 显式创建、选择、改名用户或选择访客；Action 为 `identity` |
 | POST | `/api/uri/encode` | 接收 `{state}`，生成自包含分享链接；Action 为 `uri` |
 | GET | `/api/uri/decode` | 用 `s=TOKEN` 还原观看状态 |
-| GET | `/api/annotations/counts` | 批量统计本服务指定片源版本的有效标注。重复参数 `source=ID.VERSION`，每次 1–100 项，返回 `{counts:{"ID.VERSION":数量}}`，未标注返回 0，支持私有 ETag |
 | GET | `/api/annotations/media` | 列出标注目标 |
 | GET/POST | `/api/annotations/media/TARGET` | GET 查询最新状态、增量或列表；POST 提交持久标注操作 |
 | GET | `/api/annotations/media/TARGET/ANNOTATION` | 读取单条标注 |
@@ -109,9 +108,6 @@ Content-Type: application/json
 管理写入 Action 为 `admin`。本机 `/api/page-bridge/*` 与 `/api/page-bridge/existing/*` 是单独的页面授权通道，不以 actor 或 Origin 代替凭据，详见[页面桥](local-mcp-page-bridge.md)。
 
 ## 访问模型与删除的入口
-
-请求目标须符合[服务主机名配置](../deploy/standalone.md#访问边界)。格式错误或冲突的 Host 与 :authority 返回 400，未允许的目标返回 403。
-写请求携带 Sec-Fetch-Site 时仅接受 same-origin。非浏览器客户端可以省略该头，仍须满足各接口的 Origin、Action 和凭据要求。
 
 服务当前面向可信内网。用户是归属声明，不是认证主体；Origin/Action 保护同源写入，不提供按用户或按库授权。媒体读取依赖部署可达性与服务配置的根目录边界，资产 ID 不是凭据。需要用户隔离的部署必须另外设计认证与授权，不把 rootId 是否出现在 URL 当权限检查。
 

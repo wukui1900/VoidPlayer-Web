@@ -10,14 +10,13 @@ try {
     const {yuvFixture}=await import('/test/helpers/yuv-fixture.ts');
     const {yuvToRgba}=await import('/shared/color/yuv-color.ts');
     const {createExternalSurface}=await import('/src/presentation/webgpu-color-surface.mjs');
-    const { defaultPresentationSettings } = await import('/src/presentation/presentation-channel.ts');
-    const settings = { ...defaultPresentationSettings(), colorMode: 'reference' };
+    const {setPresentationChannel}=await import('/src/presentation/presentation-channel.ts');
     const gpuCanvas=document.createElement('canvas');
-    const gpu=await createExternalSurface(gpuCanvas, undefined, 'planes', settings);
+    const gpu=await createExternalSurface(gpuCanvas,undefined,'planes');
     let cases=0;
     try {
       for(const depth of [8,10])for(const semi of [false,true])for(const siting of [1,2,3,4,5,6])for(const channel of ['rgb','u','v']){
-        settings.channel = channel;
+        setPresentationChannel(channel);
         const f=yuvFixture(depth,semi);f.description.width=3;f.description.height=1;
         f.description.visibleRect={x:1,y:1,width:3,height:1};f.description.yuv.chromaLocation=siting;
         const expected=yuvToRgba(f.description,f.pixels,channel);
@@ -35,7 +34,7 @@ try {
       gpu.device.queue.writeBuffer=(buffer,offset,data,...args)=>{if(data.byteLength>192)uploads++;return write(buffer,offset,data,...args);};
       try {
         for(const channel of ['y','u','v','rgb']){
-          settings.channel = channel;
+          setPresentationChannel(channel);
           if(!gpu.redrawChannel())throw Error('Uploaded YUV frame could not be redrawn');
           await Promise.resolve();await gpu.device.queue.onSubmittedWorkDone();
           const displayed=new OffscreenCanvas(128,72),ctx=displayed.getContext('2d');
@@ -49,7 +48,7 @@ try {
       }finally{gpu.device.queue.writeBuffer=write;}
       if(gpu.errors.length)throw new Error(gpu.errors.join('; '));
       return {cases,webgpu:'CPU match within one RGB code'};
-    }finally{gpu.dispose();}
+    }finally{gpu.dispose();setPresentationChannel('rgb');}
   });
   assert.equal(result.cases,72);console.log(JSON.stringify(result));
 }finally{await browser.close();}

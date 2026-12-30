@@ -6,7 +6,6 @@ import { Viewport, WheelGesture, type WheelBehavior, ZOOM_MIN, ZOOM_MAX, normali
 
 export type ViewportGestureDeps = {
   $<T extends Element = HTMLElement>(id: string): T;
-  signal: AbortSignal;
   screens: HTMLElement;
   trace?: ViewportTrace;
   viewport: Viewport;
@@ -15,6 +14,7 @@ export type ViewportGestureDeps = {
   wheelBehavior(): WheelBehavior;
   applyViewTransform(): void;
   zoomAnchor(target: Element | null, clientX: number, clientY: number): { x: number; y: number };
+  syncSplitGeometry(): void;
   syncZoomSelect(loaded: boolean): void;
   render(): void;
   annotationActive?(): boolean;
@@ -24,20 +24,21 @@ export type ViewportGestureDeps = {
 // Viewport gestures (desktop parity): right-drag pans, wheel/pinch zooms at the
 // cursor, trackpad two-finger scroll pans. Pan/zoom are shared by both tracks.
 export function installViewportGestures(deps: ViewportGestureDeps) {
-  const { $, screens, signal, viewport, session, getTrigger, applyViewTransform, zoomAnchor, syncZoomSelect, render } = deps;
+  const { $, screens, viewport, session, trace, getTrigger, applyViewTransform, zoomAnchor, syncSplitGeometry, syncZoomSelect, render } = deps;
 
   let gestureLogTimer: ReturnType<typeof setTimeout> | undefined;
   // Safari.app has been observed leaving stale composited tiles ("trails") in the
   // stage area after zoom/pan gestures on a transformed canvas. Not reproducible
   // in Playwright WebKit; as a mitigation, force the view to re-composite once
   // when a gesture settles.
-  let flushFrame: number | null = null;
+  let flushScheduled = false;
   function flushView() {
-    if (flushFrame !== null) return;
-    flushFrame = requestAnimationFrame(() => {
-      deps.trace?.settle();
+    if (flushScheduled) return;
+    flushScheduled = true;
+    requestAnimationFrame(() => {
+      trace?.settle();
       screens.style.transform = 'translateZ(0)';
-      flushFrame = requestAnimationFrame(() => { screens.style.transform = ''; flushFrame = null; });
+      requestAnimationFrame(() => { screens.style.transform = ''; flushScheduled = false; });
     });
   }
   function logViewSettled(msg: string) {
@@ -71,7 +72,7 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
   function applyZoom(event: Event & { clientX?: number; clientY?: number; scale?: number }, factor: number) {
     const anchor = zoomAnchor(event.target as Element | null, event.clientX ?? 0, event.clientY ?? 0);
     const changed = viewport.zoomAt(factor, anchor.x, anchor.y);
-    deps.trace?.input(event.type === 'wheel' ? 'wheel-zoom' : 'pinch', event, changed ? 'apply' : 'unchanged');
+    trace?.input(event.type === 'wheel' ? 'wheel-zoom' : 'pinch', event, changed ? 'apply' : 'unchanged');
     if (!changed) return false;
     zoomChanged = true;
     scheduleView();
@@ -108,8 +109,8 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
     if (!touchNavigating) return;
     e.preventDefault(); e.stopPropagation();
     stage.setPointerCapture(e.pointerId);
-    deps.trace?.input('touch-start', e, 'boundary');
-  }, { capture: true, signal });
+    trace?.input('touch-start', e, 'boundary');
+  }, true);
   screens.addEventListener('pointermove', e => {
     if (!touches.has(e.pointerId)) return;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -127,9 +128,9 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
     viewport.apply({ zoom,
       offsetX: factor * touchBase.offsetX + (1 - factor) * touchBase.anchorX + after.x - touchBase.x,
       offsetY: factor * touchBase.offsetY + (1 - factor) * touchBase.anchorY + after.y - touchBase.y });
-    deps.trace?.input('touch-view', e, 'apply');
+    trace?.input('touch-view', e, 'apply');
     scheduleView();
-  }, { capture: true, signal });
+  }, true);
   function endTouch(e: PointerEvent) {
     if (!touches.has(e.pointerId)) return;
     if (touchNavigating) { e.preventDefault(); e.stopPropagation(); }
@@ -139,9 +140,9 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
     touchStage = null; touchNavigating = false;
     logViewSettled('Touch viewport adjustment');
   }
-  screens.addEventListener('pointerup', endTouch, { capture: true, signal });
-  screens.addEventListener('pointercancel', endTouch, { capture: true, signal });
-  screens.addEventListener('lostpointercapture', endTouch, { capture: true, signal });
+  screens.addEventListener('pointerup', endTouch, true);
+  screens.addEventListener('pointercancel', endTouch, true);
+  screens.addEventListener('lostpointercapture', endTouch, true);
 
   // `contextmenu` may target the element under the pointer rather than the
   // captured stage in some browser/input sequences. Keep a short, gesture-
@@ -157,19 +158,19 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
   }
   document.addEventListener('pointerdown', () => {
     if (activePanPointer === null && suppressPanContextMenu) clearPanContextMenuSuppression();
-  }, { capture: true, signal });
+  }, true);
   document.addEventListener('keydown', () => {
     if (activePanPointer === null && suppressPanContextMenu) clearPanContextMenuSuppression();
-  }, { capture: true, signal });
+  }, true);
   document.addEventListener('contextmenu', e => {
     if (!suppressPanContextMenu) return;
     e.preventDefault();
     clearPanContextMenuSuppression();
-  }, { capture: true, signal });
+  }, true);
 
   for (const slot of SLOTS) {
     const stage = $(`stage-${slot}`);
-    stage.addEventListener('contextmenu', e => e.preventDefault(), { signal });
+    stage.addEventListener('contextmenu', e => e.preventDefault());
     let pan: { pointer: number; x: number; y: number; moved: boolean } | null = null;
     stage.addEventListener('pointerdown', e => {
       if (e.button === 0 && session.trackCount && !(e.target as Element).closest('button, input, label, a, select, [contenteditable="true"]')) {
@@ -186,18 +187,14 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
       suppressPanContextMenu = true;
       clearTimeout(contextMenuExpiry);
       contextMenuExpiry = undefined;
-      deps.trace?.input('drag-start', e, 'boundary', slot);
+      trace?.input('drag-start', e, 'boundary', slot);
       stage.setPointerCapture(e.pointerId);
-    }, { signal });
-    signal.addEventListener('abort', () => {
-      if (pan && stage.hasPointerCapture(pan.pointer)) stage.releasePointerCapture(pan.pointer);
-      pan = null;
-    }, { once: true });
+    });
     const movePan = (e: PointerEvent) => {
       if (!pan || pan.pointer !== e.pointerId) return;
       const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
       if (!dx && !dy) return;
-      deps.trace?.input('drag', e, 'apply', slot);
+      trace?.input('drag', e, 'apply', slot);
       pan.x = e.clientX;
       pan.y = e.clientY;
       if (pan.moved) {
@@ -209,10 +206,10 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
         applyViewTransform();
       }
     };
-    stage.addEventListener('pointermove', movePan, { signal });
+    stage.addEventListener('pointermove', movePan);
     const endPan = (e: PointerEvent) => {
       if (!pan || pan.pointer !== e.pointerId) return;
-      deps.trace?.input(e.type, e, 'boundary', slot);
+      trace?.input(e.type, e, 'boundary', slot);
       flushPendingView();
       pan = null;
       activePanPointer = null;
@@ -224,10 +221,10 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
       log.info('ui', '视口平移', { offsetX: Math.round(viewport.offsetX), offsetY: Math.round(viewport.offsetY) });
       flushView();
     };
-    stage.addEventListener('pointerup', endPan, { signal });
-    stage.addEventListener('pointercancel', endPan, { signal });
-    stage.addEventListener('lostpointercapture', endPan, { signal });
-    window.addEventListener('blur', () => { if (pan) endPan({ pointerId: pan.pointer, type: 'blur' } as PointerEvent); }, { signal });
+    stage.addEventListener('pointerup', endPan);
+    stage.addEventListener('pointercancel', endPan);
+    stage.addEventListener('lostpointercapture', endPan);
+    window.addEventListener('blur', () => { if (pan) endPan({ pointerId: pan.pointer, type: 'blur' } as PointerEvent); });
   }
 
   screens.addEventListener('wheel', e => {
@@ -237,7 +234,7 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
     if (intent === 'pan') {
       const dx = -normalizeWheelDelta(e.deltaX, e.deltaMode);
       const dy = -normalizeWheelDelta(e.deltaY, e.deltaMode);
-      deps.trace?.input('wheel-pan', e, 'apply');
+      trace?.input('wheel-pan', e, 'apply');
       viewport.panBy(dx, dy);
       scheduleView();
       logViewSettled('触控板滚动平移');
@@ -245,7 +242,7 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
     }
     const factor = wheelZoomFactor(e.deltaY, e.deltaMode, e.ctrlKey);
     if (applyZoom(e, factor)) logViewSettled('视口缩放');
-  }, { passive: false, signal });
+  }, { passive: false });
 
   // Safari delivers trackpad pinch as gesture events instead of ctrl+wheel.
   let gestureScale = 1;
@@ -260,30 +257,56 @@ export function installViewportGestures(deps: ViewportGestureDeps) {
       if (!session.trackCount) { gestureScale = scale; return; }
       applyZoom(event, scale / gestureScale);
       gestureScale = scale;
-    }, { signal });
+    });
   }
 
-  $('arrangement').addEventListener('click', () => {
+  // Drag and keyboard updates share the grip bounds in syncSplitGeometry.
+  const divider = $<HTMLElement>('divider');
+  let dividerDrag: number | null = null;
+  divider.addEventListener('mousedown', e => e.preventDefault());
+  divider.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (document.activeElement === divider) divider.blur();
+    dividerDrag = e.pointerId;
+    divider.setPointerCapture(e.pointerId);
+  });
+  divider.addEventListener('pointermove', e => {
+    if (dividerDrag !== e.pointerId) return;
+    const rect = screens.getBoundingClientRect();
+    viewport.setSplitPos((e.clientX - rect.left) / rect.width);
+    syncSplitGeometry();
+    applyViewTransform();
+  });
+  const endDividerDrag = (e: PointerEvent) => {
+    if (dividerDrag !== e.pointerId) return;
+    dividerDrag = null;
+    if (document.activeElement === divider) divider.blur();
+    log.info('ui', '分割线拖拽结束', { splitPos: Math.round(viewport.splitPos * 1000) / 1000 });
+  };
+  divider.addEventListener('pointerup', endDividerDrag);
+  divider.addEventListener('pointercancel', endDividerDrag);
+  divider.addEventListener('keydown', e => {
+    if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewport.setSplitPos(viewport.splitPos + (e.code === 'ArrowRight' ? 0.05 : -0.05), true);
+    syncSplitGeometry();
+    applyViewTransform();
+    log.info('ui', '分割线键盘调整', { splitPos: Math.round(viewport.splitPos * 1000) / 1000, trigger: 'keyboard' });
+  });
+
+  $('arrangement').onclick = () => {
     viewport.apply({ arrangement: viewport.arrangement === 'grid' ? 'horizontal' : 'grid', mode: 'side-by-side' });
     render();
-  }, { signal });
+  };
   for (const button of document.querySelectorAll<HTMLButtonElement>('#layout-mode button')) {
-    button.addEventListener('click', () => {
+    button.onclick = () => {
       const mode = button.dataset.mode as Viewport['mode'];
       if (viewport.mode === mode) return;
       viewport.setMode(mode);
       log.info('ui', '切换布局模式', { mode, trigger: getTrigger() });
       render();
-    }, { signal });
+    };
   }
-  signal.addEventListener('abort', () => {
-    if (viewFrame !== null) cancelAnimationFrame(viewFrame);
-    if (flushFrame !== null) cancelAnimationFrame(flushFrame);
-    clearTimeout(gestureLogTimer);
-    clearPanContextMenuSuppression();
-    screens.style.transform = '';
-    document.documentElement.classList.remove('panning-viewport');
-    for (const id of touches.keys()) if (touchStage?.hasPointerCapture(id)) touchStage.releasePointerCapture(id);
-    touches.clear();
-  }, { once: true });
 }
