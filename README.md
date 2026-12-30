@@ -10,6 +10,7 @@
   <a href="https://voidplayer-local-review.akanemeguri1296.chatgpt.site/">在线使用</a> ·
   <a href="https://github.com/Nakiha/VoidPlayer-Web/releases/latest">下载运行包</a> ·
   <a href="docs/README.md">文档</a> ·
+  <a href="docs/voidanalyze.md">码流分析命令行</a> ·
   <a href="https://github.com/Nakiha/VoidPlayer-Web/issues">反馈问题</a>
 </p>
 

@@ -25,7 +25,7 @@ function uint(value: number) {
 
 // The child has no media lookup API. Each command contains exactly one AU.
 // Suspend at picture boundaries so adjacent requests retain reference state.
-export async function* nativePictures(binary: string, target: VvcTarget, signal: AbortSignal) {
+export async function* nativePictures(binary: string, target: VvcTarget, signal: AbortSignal, maxAdvance = 2048) {
   const { path, version, annex, start, au } = target;
   const reader = new RangeReader({ file: await openAsBlob(path) });
   if (fileVersion(await stat(path)) !== (target.fingerprint ?? version)) throw Error('Media changed');
@@ -62,7 +62,7 @@ export async function* nativePictures(binary: string, target: VvcTarget, signal:
       child.stdin.write(uint(first - start));
       const hashes = new Map<number, number>();
       let expected = first;
-      for (let i = start; i <= start + 2048 && expected <= start + 2048; i++) {
+      for (let i = start; i <= start + maxAdvance && expected <= start + maxAdvance; i++) {
         signal.throwIfAborted();
         if (!input.packets[i] && !input.indexComplete) await input.ensure?.(i);
         const packet = input.packets[i];
