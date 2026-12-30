@@ -1,5 +1,6 @@
+import { overlayMode } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { installStreamInfo } from './stream-info.ts';
-import { analyzeVvc, releaseVvcWorker, type VvcHistory } from '../analysis/bitstream/vvdec.ts';
+import { analyzeVvc, releaseVvcWorker, type VvcHistory, type VvcTiming } from '../analysis/bitstream/vvdec.ts';
 import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
@@ -40,7 +41,8 @@ type IntraRequest = { key: string; controller: AbortController; pending: Promise
 type Entry = {
   sourceId: string;
   history?: VvcHistory;
-  vvc?: { key: string; controller: AbortController; failed: boolean };
+  timing?: { key: string; stats: VvcTiming };
+  vvc?: { key: string; overlay: boolean; controller: AbortController; failed: boolean };
   ctu?: { key: string; layer: import('./analysis/picture-overlay/ctu-grid.ts').CtuLayer };
   overlay?: import('./analysis/picture-overlay/controller.ts').ReturnOverlay;
   loading?: Promise<void>;
@@ -105,6 +107,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
           <button id="bitstream-pred-l0" type="button" aria-pressed="false"><i class="bitstream-mv-dot is-l0" aria-hidden="true"></i><span></span></button>
           <button id="bitstream-pred-l1" type="button" aria-pressed="false"><i class="bitstream-mv-dot is-l1" aria-hidden="true"></i><span></span></button>
         </div>
+        <div id="bitstream-vvc-timing" class="bitstream-pred-status" hidden></div>
         <div id="bitstream-pred-status" class="bitstream-pred-status" hidden></div>
       </div>
       <div class="bitstream-layer-buttons">
@@ -153,19 +156,22 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   }
   function ensureVvc(slot: Slot, entry: Entry, frame: ReadonlyAnalysisResult) {
     const key = interKey(frame);
-    if (entry.ctu?.key === key && entry.ctu.layer.trace) return;
-    if (entry.vvc?.key === key) return;
+    const overlay = inspecting?.slot !== slot || inspecting.key !== key;
+    if (entry.ctu?.key === key && (entry.ctu.layer.trace || overlay && entry.ctu.layer.preview)) return;
+    if (entry.vvc?.key === key && (overlay || !entry.vvc.overlay)) return;
     stopVvc(entry);
     const input = session.vvcInspectionSource(slot);
     if (!input) return;
-    const request = entry.vvc = { key, controller: new AbortController(), failed: false } as NonNullable<Entry['vvc']>;
+    const request = entry.vvc = { key, overlay, controller: new AbortController(), failed: false } as NonNullable<Entry['vvc']>;
     const sidebar = () => inspecting?.slot === slot && inspecting.key === key ? inspection : undefined;
-    void analyzeVvc(input, frame, request.controller.signal, entry.history ??= new Map()).then(trace => {
+    void analyzeVvc(input, frame, request.controller.signal, entry.history ??= new Map(), stats => {
+      if (entry.vvc === request) entry.timing = { key, stats };
+    }, overlay).then(trace => {
       if (entry.vvc !== request || !cached(slot) || interKey(cached(slot)!) !== key) return;
       entry.vvc = undefined;
-      sidebar()?.setTrace(trace);
+      if (trace.schema !== 'vvc-overlay') sidebar()?.setTrace(trace);
       if (entry.ctu?.key !== key || !entry.ctu.layer.trace) {
-        const layer = { size: trace.size, plane: 0, grid: true, trace };
+        const layer = { size: trace.size, plane: 0, grid: true, ...(trace.schema === 'vvc-overlay' ? { preview: trace } : { trace }) };
         entry.ctu = { key, layer };
         entry.overlay?.setCtu(frame, layer);
       }
@@ -482,7 +488,10 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         predictions: predictionOptionsFor(entry, result),
       });
       entry.overlay.setOpacity(opacity / 100);
-      if (result) entry.overlay.setResult(result);
+      if (result) {
+        entry.overlay.setResult(result);
+        if (entry.ctu?.key === interKey(result)) entry.overlay.setCtu(result, entry.ctu.layer);
+      }
       resolveSelection();
       scheduleHover();
     }).finally(() => { entry.loading = undefined; });
@@ -696,6 +705,18 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     }
     scheduleHover();
     if (!open) return;
+    const timing = $('bitstream-vvc-timing');
+    const timedEntry = entries.get(selected), picture = cached(selected);
+    const draw = timedEntry?.overlay?.timing();
+    const stats = picture && timedEntry?.timing?.key === interKey(picture) ? timedEntry.timing.stats : undefined;
+    const text = draw && stats ? [
+      `VVdeC · ${stats.origin} ${stats.elapsed} ms`,
+      stats.server && t(msg('bitstream.vvcServer', '其中服务端 {ms} ms'), { ms: stats.server }),
+      t(msg('bitstream.vvcUnpack', '解析 {ms} ms'), { ms: stats.unpack }),
+      `${draw.renderer} ${draw.ms} ms`,
+    ].filter(Boolean).join(' · ') : '';
+    timing.hidden = !text;
+    if (timing.textContent !== text) timing.textContent = text;
     const tracks = $('bitstream-tracks');
     const signature = state.tracks.filter(track=>!track.failure).map(track=>`${track.slot}:${track.id}:${track.sourceGen}`).join(',');
     if (tracks.dataset.tracks !== signature) {
@@ -827,7 +848,9 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         ? blockQualityAt(frame, point.index, session.bitstreamQualityTemporal(track.slot, frame.picture)) : null;
       const trace = frame && target?.ctu?.key === interKey(frame) ? target.ctu.layer.trace : undefined;
       const row = trace?.schema === 'vvc-ctu-1' ? trace.blocks.find(b => b[0] === point.block.x && b[1] === point.block.y) : undefined;
-      const prediction = predictionType(point.block, loadedInter, row, point.coded);
+      const preview = frame && target?.ctu?.key === interKey(frame) ? target.ctu.layer.preview : undefined;
+      const prediction = preview && frame ? overlayMode(preview, point.block.y * frame.width + point.block.x)
+        : predictionType(point.block, loadedInter, row, point.coded);
       tracks.push({ slot: track.slot, name: track.name, prediction, block: point.block, depth: target?.blockDepth,
         timeUs: session.getPresentedFrame(track.slot)?.normalizedMediaUs, interTools: request?.frame?.toolsAt(point.coded),
         intraDetail, interDetail,

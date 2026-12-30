@@ -1,3 +1,4 @@
+import type { VvcOverlay } from '../../../../shared/analysis/bitstream/vvc-overlay.ts';
 import type { ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
 import type { SaoTrace } from '../../../../shared/analysis/bitstream/ctu.ts';
@@ -20,17 +21,30 @@ export interface CtuLayer {
   plane: number;
   grid: boolean;
   trace?: SaoTrace;
+  preview?: VvcOverlay;
   translationOnly?: boolean;
 }
 
 export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height: number,
-  { size, plane, grid, trace, translationOnly }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number, addresses = true) {
+  { size, plane, grid, trace, preview, translationOnly }: CtuLayer, project: (x: number, y: number) => { x: number; y: number }, only?: number, addresses = true) {
   ctx.save();
   ctx.font = 'bold 13px monospace';
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
   ctx.lineWidth = 1.5;
-  if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only, translationOnly);
+  if (preview && (plane === 5 || plane === 6)) {
+    const words = preview.words;
+    ctx.beginPath();
+    const seen = new Set<number>();
+    for (const [key, i] of preview.offsets) {
+      const cx = key % width + (words[i + 1] >> 8) / 2, cy = Math.floor(key / width) + (words[i + 1] & 255) / 2;
+      seen.clear();
+      for (let j = i + 5, end = j + words[i + 4] * 3; j < end; j += 3) {
+        if (words[j] === plane - 5) vector(ctx, project, seen, cx, cy, words[j + 1], words[j + 2], plane);
+      }
+    }
+    strokeVectors(ctx, plane);
+  } else if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only, translationOnly);
   let id = 0;
   for (let y = 0; y < height; y += size) for (let x = 0; x < width; x += size) {
     const address = id++;
@@ -78,6 +92,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
     return [a.x, a.y, b.x-a.x, b.y-a.y] as const;
   };
   ctx.lineWidth = 1.5;
+  if (plane === 5 || plane === 6) ctx.beginPath();
   for (const [x, y, w, h, , qt, , , , affine, gpm, , , , path, tus, runs] of trace.blocks) {
     if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
     if (plane === 4) {
@@ -95,33 +110,41 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       if (!runs.length || (translationOnly && (affine || gpm >= 0))) continue;
       const seen = new Set<number>();
       const cx = x+w/2, cy = y+h/2;
-      ctx.beginPath();
       for (const run of runs) {
         if (run[k] < 0) continue;
-        const id = run[k+2]*1048576 + run[k+3];
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const a = project(cx, cy), b = project(cx + run[k+2]/16, cy + run[k+3]/16);
-        const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
-        if (!len) {
-          ctx.moveTo(a.x+1.5,a.y);
-          ctx.arc(a.x,a.y,1.5,0,Math.PI*2);
-          continue;
-        }
-        // Preserve the exact vector tip. Only the chevron has a minimum screen size.
-        const s = (k === 1 ? 5 : 3.5)/len;
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.lineTo(b.x-s*(dx+dy*.7), b.y-s*(dy-dx*.7));
-        ctx.moveTo(b.x, b.y);
-        ctx.lineTo(b.x-s*(dx-dy*.7), b.y-s*(dy+dx*.7));
+        vector(ctx, project, seen, cx, cy, run[k+2], run[k+3], plane);
       }
-      ctx.strokeStyle = 'rgba(10,14,22,.8)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.strokeStyle = k === 1 ? '#ff0000' : '#0066ff';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
     }
   }
+  if (plane === 5 || plane === 6) strokeVectors(ctx, plane);
+}
+
+function vector(ctx: CanvasRenderingContext2D, project: Project, seen: Set<number>, cx: number, cy: number,
+  vx: number, vy: number, plane: number) {
+  const id = vx*1048576 + vy;
+  if (seen.has(id)) return;
+  seen.add(id);
+  const a = project(cx, cy), b = project(cx + vx/16, cy + vy/16);
+  const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
+  if (!len) {
+    ctx.moveTo(a.x+1.5,a.y);
+    ctx.arc(a.x,a.y,1.5,0,Math.PI*2);
+    return;
+  }
+  // Preserve the exact vector tip. Only the chevron has a minimum screen size.
+  const s = (plane === 5 ? 5 : 3.5)/len;
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.lineTo(b.x-s*(dx+dy*.7), b.y-s*(dy-dx*.7));
+  ctx.moveTo(b.x, b.y);
+  ctx.lineTo(b.x-s*(dx-dy*.7), b.y-s*(dy+dx*.7));
+}
+
+function strokeVectors(ctx: CanvasRenderingContext2D, plane: number) {
+  ctx.strokeStyle = 'rgba(10,14,22,.8)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.strokeStyle = plane === 5 ? '#ff0000' : '#0066ff';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
 }

@@ -259,8 +259,8 @@ export async function decodeProduct(bytes: Uint8Array): Promise<AnalysisProduct>
   } else if (end !== 8 + length) throw new Error('Unexpected summary payload');
   validateProduct(header); return header;
 }
-export async function readBoundedResponse(response: Response, max = PRODUCT_LIMIT.frame) {
-  const length = Number(response.headers.get('content-length'));
+export async function readBoundedResponse(response: Response, max = PRODUCT_LIMIT.frame, decodedLength?: string | null) {
+  const length = Number(decodedLength ?? response.headers.get('content-length'));
   if (!response.ok || !Number.isSafeInteger(length) || length <= 0 || length > max) throw new AnalysisFailure('resource-limit', 'Analysis result transport budget exceeded');
   const reader = response.body?.getReader(); if (!reader) throw new Error('Missing analysis body');
   const bytes = new Uint8Array(length); let offset = 0;

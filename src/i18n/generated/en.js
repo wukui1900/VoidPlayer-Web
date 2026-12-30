@@ -606,6 +606,8 @@ export default {
   "bitstream.unsupportedContainer": () => "This container is not yet supported for analysis; the initial scope is progressive MP4.",
   "bitstream.unsupportedLayout": () => "This picture layout or coding tool is not yet supported for an exact overlay.",
   "bitstream.unsupportedQpDepth": () => "QP is not yet supported at this bit depth; blocks and modes remain available.",
+  "bitstream.vvcServer": (d) => "Includes " + d.ms + " ms on server",
+  "bitstream.vvcUnpack": (d) => "Unpack " + d.ms + " ms",
   "bitstream.weightBy": () => "Weight by",
   "bootstrap.brandDescription": () => "· Video comparison",
   "bootstrap.startupFailed": () => "The page failed to load.",

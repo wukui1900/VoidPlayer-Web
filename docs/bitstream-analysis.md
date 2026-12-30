@@ -318,9 +318,27 @@ python3 scripts/hevc-inspect/export.py sample.mp4 1 > trace.json
 
 ### VVC 逐块检查
 
-打开 VVC 视频，暂停后单击画面。侧栏先显示基础 CU 信息，再由独立 Worker 按需加载 VVdeC 3.0.0，自动读取分割路径、亮度 TU、4×4 运动场、SAO 和 ALF。展开图层菜单即可切换。连续选块复用同一帧的数据。预测类型中的 L0、L1 矢量与侧栏共用同一份运动场。关闭侧栏且未启用矢量时取消在途任务，切帧后丢弃过期响应。
+打开 VVC 视频，暂停后单击画面。侧栏先显示基础 CU 信息，再按需从 VVdeC 3.0.0 读取分割路径、亮度 TU、4×4 运动场、SAO 和 ALF。展开图层菜单即可切换。连续选块复用同一帧的数据。预测类型中的 L0、L1 矢量与侧栏共用同一份运动场。关闭侧栏且未启用预测类型时取消在途任务，切帧后丢弃过期响应。
 
-本地文件直接读取 Blob，媒体库通过范围请求读取。分析使用当前帧的解码起点和目标 AU，随后校验首个 VCL 前缀、POC、CU 几何及已知 QP。单线程模块无需 SharedArrayBuffer，初始线性内存 32 MiB，最多 512 MiB。单次分析限制为 60 秒、起点到目标的距离不超过 2048 AU，二进制输出上限 32 MiB。分析失败时保留基础信息。
+#### 服务器媒体库
+
+Linux x86-64 服务器安装 Git、Python 3、CMake 和 C++17 工具链后，在仓库根目录运行：
+
+```sh
+bash scripts/vvc-inspect/build-server.sh
+```
+
+脚本检出固定的 VVdeC 3.0.0 提交，应用和浏览器版共用的插桩补丁，构建 `.run/vvdec-server/inspect`。可用 `VVDEC_SOURCE` 指定已有 v3.0.0 标签的本地 Git 仓库。原生程序是可选部署组件，不随前端静态文件分发。服务默认从工作目录下的上述路径启动它。独立部署时将可执行文件和 VVdeC 许可一同安装，启动服务前设置 `VOIDPLAYER_VVDEC` 为程序绝对路径。仅使用可信、不可由媒体上传者修改的程序。建议使用低权限账号运行服务。原生进程通过管道接收 NAL，不接受客户端文件路径。Linux 下地址空间限制为 1.5 GiB。
+
+媒体库支持 .266、.h266、.vvc 和 VVC MP4。已建立索引的媒体库可通过重新扫描发现 .266 文件。对服务器本地媒体库，预测遮罩通过同源 `POST /api/media/{id}/bitstream-analysis/vvc-trace?v={version}` 获取数据。请求须携带 `X-VoidPlayer-Action: bitstream-analysis`，JSON 参数为 `au`、`start`（解码起点）、`annex` 和可选的 `overlay`。两帧间隔不超过 2048 AU。响应是小端 32 位二进制，支持 gzip。首字为首个 VCL 前缀校验值，随后为完整记录（-100）或遮罩记录（-200）。遮罩只返回 CU 位置、尺寸、QP、预测类型和普通平移矢量。点击块时请求当前帧完整记录，浏览器核对首个 VCL 前缀、可用 POC、CU 几何及已知 QP。
+
+每个分析调度器保留一个原生解码会话，最多 8 个在途请求，单次解码限时 30 秒。相同媒体版本、配置和起点下，向前小范围移动复用参考状态。首次解码时保留目标之前最多 4 个 AU，空闲时向后续解码顺序预取 4 个 AU。B 帧重排时这与展示顺序不同。10 秒空闲后关闭原生进程。完整结果使用 32 MiB 内存缓存及分析目录下 `vvc-trace/` 的 256 MiB 磁盘缓存，按媒体版本、文件指纹、程序版本和解码起点区分。磁盘超额时先淘汰较早写入的记录。浏览器端另有每轨 8 帧、8 MiB 的缓存。
+
+遮罩面板显示取数总耗时、其中的服务端耗时、解析及绘图提交耗时。native、memory、disk、browser-cache、wasm 分别表示原生解码、服务端内存、服务端磁盘、浏览器缓存及浏览器解码。绘图计时不含 GPU 实际完成时间。浏览器 Performance 面板可查看 `VoidPlayer.seek`、`VoidPlayer.step`、`VoidPlayer.VVdeC.fetch-decode` 和 `VoidPlayer.VVdeC.unpack` 的最近一次计时。单帧基础分析的状态请求支持 `wait=picture`，任务完成即唤醒，最长等待 500 ms。全片摘要仍使用独立的流式分析接口。
+
+#### 浏览器路径
+
+本地文件直接读取 Blob，无需上传。未部署原生程序时，媒体库的 VVdeC 详细分析回到浏览器 Worker 通过范围请求读取。版本冲突与权限错误不回退。浏览器单线程模块无需 SharedArrayBuffer，初始线性内存 32 MiB，最多 512 MiB。单次分析限制为 60 秒、起点到目标的距离不超过 2048 AU，二进制输出上限 32 MiB。分析失败时保留基础信息。
 
 浏览器产物和 Clear BSD 许可位于 `public/vvdec/`。许可证不授予专利许可。重建时激活 Emscripten 3.1.64，安装 Git、Python 3 和 CMake，然后运行 `bash scripts/vvc-inspect/build-wasm.sh`。
 

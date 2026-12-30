@@ -1,3 +1,8 @@
+import { projectVvcTrace } from '../../../shared/analysis/bitstream/vvc-overlay.ts';
+import { stat } from 'node:fs/promises';
+import { fileVersion } from '../../file-stat.ts';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import {requireMediaVersion} from '../../routes/media-version.ts';
 import {AdminError} from '../../admin-error.ts';
 import { requestAuthority } from '../../http.ts';
@@ -118,7 +123,7 @@ export async function handleAnalysisRoutes(
   scheduler: AnalysisScheduler,
 ) {
   const media =
-      /^\/api\/media\/([a-f0-9]{24})\/bitstream-analysis\/(capabilities|requests|quality|quality\/blocks|chunks\/([a-f0-9]{64}))$/.exec(
+      /^\/api\/media\/([a-f0-9]{24})\/bitstream-analysis\/(capabilities|requests|vvc-trace|quality|quality\/blocks|chunks\/([a-f0-9]{64}))$/.exec(
         url.pathname,
       ),
     request = /^\/api\/bitstream-analysis\/requests\/([a-f0-9-]{36})$/.exec(
@@ -174,6 +179,7 @@ export async function handleAnalysisRoutes(
         const after = url.searchParams.get('after');
         if (after !== null && !/^(0|[1-9][0-9]{0,6})$/.test(after))
           throw new AnalysisFailure('invalid-request', 'Invalid stream cursor');
+        if (after === null && url.searchParams.get('wait') === 'picture') await scheduler.waitForPicture(request[1], owner);
         const value = after === null ? scheduler.status(request[1], owner) : await scheduler.streamStatus(request[1], owner, Number(after), pack === 'summary' ? 'summary' : pack === 'gop');
         sendJson(
           res,
@@ -204,6 +210,45 @@ export async function handleAnalysisRoutes(
           "Analysis media version changed",
         ).info,
       });
+      return true;
+    }
+    if (media![2] === 'vvc-trace' && req.method === 'POST') {
+      const { au, start, annex, overlay } = await readJsonBody(req);
+      if (typeof au !== 'number' || typeof start !== 'number' || typeof annex !== 'boolean' ||
+          (overlay !== undefined && typeof overlay !== 'boolean') ||
+          !Number.isSafeInteger(au) || !Number.isSafeInteger(start) || start < 0 || au < start || au > 2000000 || au - start > 2048)
+        throw new AnalysisFailure('invalid-request', 'Invalid VVdeC range');
+      const file = await ctx.library.resolve(media![1], version);
+      if (typeof file !== 'string') throw new AnalysisFailure('source-changed', 'Media unavailable');
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      if (res.destroyed) return true;
+      const begin = performance.now();
+      try {
+        const fingerprint = fileVersion(await stat(file));
+        const { data: raw, source } = await scheduler.vvc.request({ path: file, version, fingerprint, au, start, annex }, controller.signal);
+        const release = await scheduler.waitForResultRead(controller.signal);
+        if (res.destroyed) { release(); return true; }
+        res.once('finish', release);
+        res.once('close', release);
+        if (await ctx.library.resolve(media![1], version) !== file) throw new AnalysisFailure('source-changed', 'Media changed');
+        const projected = overlay === true ? projectVvcTrace(new Int32Array(raw.buffer, raw.byteOffset, raw.length / 4)) : null;
+        const data = projected ? Buffer.from(projected.buffer, projected.byteOffset, projected.byteLength) : raw;
+        const compress = data.length >= 16384 && /(?:^|,)\s*gzip\s*(?:,|$)/.test(String(req.headers['accept-encoding']));
+        const body = compress ? await promisify(gzip)(data, { level: 1 }) : data;
+        if (res.destroyed) return true;
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-length': body.length,
+          ...(compress ? { 'content-encoding': 'gzip', 'x-voidplayer-raw-length': data.length } : {}),
+          'server-timing': `vvdec;dur=${(performance.now() - begin).toFixed(2)};desc="${source}"`,
+          'x-voidplayer-vvc': source,
+        });
+        res.end(body);
+      } catch (error) {
+        if (res.destroyed) return true;
+        if (error instanceof AnalysisFailure) throw error;
+        sendJson(res, 503, { error: 'Native VVdeC unavailable' });
+      }
       return true;
     }
     if (media![2] === "capabilities" && req.method === "GET") {

@@ -2636,6 +2636,18 @@
     "source": "此位深的 QP 暂不支持，块和模式仍可查看",
     "params": {}
   },
+  "bitstream.vvcServer": {
+    "source": "其中服务端 {ms} ms",
+    "params": {
+      "ms": "string | number"
+    }
+  },
+  "bitstream.vvcUnpack": {
+    "source": "解析 {ms} ms",
+    "params": {
+      "ms": "string | number"
+    }
+  },
   "bitstream.weightBy": {
     "source": "统计口径",
     "params": {}

@@ -606,6 +606,8 @@ export default {
   "bitstream.unsupportedContainer": () => "此封装暂不支持分析；首批仅支持普通 MP4",
   "bitstream.unsupportedLayout": () => "此画面布局或编码工具暂不支持精确遮罩",
   "bitstream.unsupportedQpDepth": () => "此位深的 QP 暂不支持，块和模式仍可查看",
+  "bitstream.vvcServer": (d) => "其中服务端 " + d.ms + " ms",
+  "bitstream.vvcUnpack": (d) => "解析 " + d.ms + " ms",
   "bitstream.weightBy": () => "统计口径",
   "bootstrap.brandDescription": () => "· 视频对比",
   "bootstrap.startupFailed": () => "页面未能加载",

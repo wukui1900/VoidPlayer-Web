@@ -782,6 +782,7 @@ export class ReviewSession {
     if (!this.playableEntries().length) throw new Error('所有轨道均已停用，请重新载入片源。');
   }
   async seek(ptsUs: number) {
+    const started = performance.now();
     const scoped = contextLog();
     timeUs(ptsUs);
     // 新的播放意图使旧的分析定位意图失效（拖动进度覆盖慢定位）。
@@ -797,6 +798,8 @@ export class ReviewSession {
       scoped[error instanceof Error && error.name === 'AbortError' ? 'info' : 'warn']('session', '定位失败', { ptsUs, error: errorText(error) });
       throw error;
     }
+    performance.clearMeasures('VoidPlayer.seek');
+    performance.measure('VoidPlayer.seek', { start: started, detail: { ptsUs, decodeMs: this.decodeMs } });
     scoped.info('session', '定位完成', {
       requestedUs: ptsUs, positionUs: this.positionUs, decodeMs: this.decodeMs,
       frames: Object.fromEntries([...this.tracks].map(([s, t]) => [s, t.frame?.ptsUs ?? null])),
@@ -804,6 +807,7 @@ export class ReviewSession {
     return this.getState();
   }
   async step(direction: number) {
+    const started = performance.now();
     const scoped = contextLog();
     if (direction !== -1 && direction !== 1) throw new Error('逐帧方向必须是 -1 或 1。');
     ++this.analysisIntentSeq;
@@ -818,6 +822,8 @@ export class ReviewSession {
       scoped[error instanceof Error && error.name === 'AbortError' ? 'info' : 'warn']('session', '逐帧失败', { direction, error: errorText(error) });
       throw error;
     }
+    performance.clearMeasures('VoidPlayer.step');
+    performance.measure('VoidPlayer.step', { start: started, detail: { direction, decodeMs: this.decodeMs } });
     scoped.info('session', direction > 0 ? '前进一帧' : '后退一帧', {
       positionUs: this.positionUs, decodeMs: this.decodeMs,
       frames: Object.fromEntries([...this.tracks].map(([s, t]) => [s, t.frame?.ptsUs ?? null])),

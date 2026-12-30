@@ -27,6 +27,14 @@ let experimentalProfile=false;
 // External textures are browser-managed and are not a reference for this mode.
 export const keepNativeGpuResource=()=>active&&!unified;
 const entries=new Map<HTMLCanvasElement,{canvas:HTMLCanvasElement;surface:GpuSurface;geometry:PresentationGeometry|null;disabled:boolean}>();
+export function overlayDevice(source: HTMLCanvasElement) {
+  const entry = entries.get(source);
+  if (!entry || entry.disabled || !entry.surface.available) return;
+  const device = entry.surface.device as { adapterInfo?: { isFallbackAdapter?: boolean } };
+  if (device.adapterInfo?.isFallbackAdapter || /swiftshader|llvmpipe|software|warp/i.test(
+    Object.values(entry.surface.adapter ?? {}).join(' '))) return;
+  return device;
+}
 // REVIEW-02：跨异步失效守卫。完整 source 列表独立保存，不从已提交 entries 反推；
 // 旧初始化/刷新迟到只清理自己那批，不碰新一代资源。
 const gpuGuard=new GpuPresentationGuard<HTMLCanvasElement>();

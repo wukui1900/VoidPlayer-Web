@@ -98,7 +98,8 @@ export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: Rea
   let cursor = 0;
   const take = (n: number) => {
     if (cursor + n > words.length) throw Error('Incomplete VVdeC record');
-    const row = Array.from(words.subarray(cursor, cursor + n));
+    const row = new Array<number>(n);
+    for (let k = 0; k < n; k++) row[k] = words[cursor + k];
     cursor += n;
     return row;
   };

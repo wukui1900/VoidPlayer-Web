@@ -1,3 +1,4 @@
+import { VvcService } from './vvc-service.ts';
 import type {AnalysisResources} from '../../../shared/service/admin.ts';
 import {validateDemandPlan} from '../../../shared/analysis/bitstream/demand.ts';
 import type {DemandPlan} from '../../../shared/analysis/bitstream/demand.ts';
@@ -138,6 +139,8 @@ export class AnalysisScheduler {
     };
   }
   private submissions: Promise<unknown> = Promise.resolve();
+  readonly vvc: VvcService;
+  private completions = new Map<Work, Set<() => void>>();
   readonly store: AnalysisStore;
   readonly quality: QualityService;
   private library: MediaLibraryIndex;
@@ -157,6 +160,7 @@ export class AnalysisScheduler {
     this.coreDir = coreDir;
     this.now = now;
     this.leaseMs = leaseMs;
+    this.vvc = new VvcService(directory);
     this.store = new AnalysisStore(directory, undefined, () => this.protectedFiles());
     this.quality = new QualityService(library, this);
   }
@@ -331,6 +335,26 @@ export class AnalysisScheduler {
       cacheHit: work.state === "complete",
     };
   }
+  async waitForPicture(id: string, owner: string) {
+    const consumer = this.consumers.get(id);
+    if (!consumer || consumer.owner !== owner || consumer.expires <= this.now()) return;
+    const work = consumer.work;
+    if ('mode' in work.target || 'startUs' in work.target || !['queued', 'running'].includes(work.state)) return;
+    const listeners = this.completions.get(work) ?? new Set<() => void>();
+    if (listeners.size >= 16) return;
+    this.completions.set(work, listeners);
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        listeners.delete(done);
+        if (!listeners.size) this.completions.delete(work);
+        resolve();
+      };
+      const timer = setTimeout(done, 500);
+      listeners.add(done);
+    });
+  }
+
   status(id: string, owner: string) {
     const consumer = this.consumers.get(id);
     if (!consumer || consumer.owner !== owner || consumer.expires <= this.now())
@@ -753,6 +777,7 @@ export class AnalysisScheduler {
         work.seq++;
       }
     } finally {
+      this.completions.get(work)?.forEach(done => done());
       index?.close();
       clearTimeout(timer);
       await work.worker?.terminate();
@@ -763,6 +788,7 @@ export class AnalysisScheduler {
   }
   async close() {
     this.closed = true;
+    await this.vvc.close();
     await this.quality.close();
     clearInterval(this.timer);
     for (const entry of this.waitingReads.splice(0)) {

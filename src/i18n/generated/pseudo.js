@@ -606,6 +606,8 @@ export default {
   "bitstream.unsupportedContainer": () => "［T~h~i~s~ c~o~n~t~a~i~n~e~r~ i~s~ n~o~t~ y~e~t~ s~u~p~p~o~r~t~e~d~ f~o~r~ a~n~a~l~y~s~i~s~; t~h~e~ i~n~i~t~i~a~l~ s~c~o~p~e~ i~s~ p~r~o~g~r~e~s~s~i~v~e~ M~P~4. ········］",
   "bitstream.unsupportedLayout": () => "［T~h~i~s~ p~i~c~t~u~r~e~ l~a~y~o~u~t~ o~r~ c~o~d~i~n~g~ t~o~o~l~ i~s~ n~o~t~ y~e~t~ s~u~p~p~o~r~t~e~d~ f~o~r~ a~n~ e~x~a~c~t~ o~v~e~r~l~a~y~. ········］",
   "bitstream.unsupportedQpDepth": () => "［Q~P~ i~s~ n~o~t~ y~e~t~ s~u~p~p~o~r~t~e~d~ a~t~ t~h~i~s~ b~i~t~ d~e~p~t~h~; b~l~o~c~k~s~ a~n~d~ m~o~d~e~s~ r~e~m~a~i~n~ a~v~a~i~l~a~b~l~e~. ········］",
+  "bitstream.vvcServer": (d) => "［I~n~c~l~u~d~e~s~ " + d.ms + " m~s~ o~n~ s~e~r~v~e~r~ ········］",
+  "bitstream.vvcUnpack": (d) => "［U~n~p~a~c~k~ " + d.ms + " m~s~ ········］",
   "bitstream.weightBy": () => "［W~e~i~g~h~t~ b~y~ ········］",
   "bootstrap.brandDescription": () => "［· V~i~d~e~o~ c~o~m~p~a~r~i~s~o~n~ ········］",
   "bootstrap.startupFailed": () => "［T~h~e~ p~a~g~e~ f~a~i~l~e~d~ t~o~ l~o~a~d~. ········］",

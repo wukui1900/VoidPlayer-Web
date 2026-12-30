@@ -2486,6 +2486,14 @@
     "source": "此位深的 QP 暂不支持，块和模式仍可查看",
     "translation": "QP is not yet supported at this bit depth; blocks and modes remain available."
   },
+  "bitstream.vvcServer": {
+    "source": "其中服务端 {ms} ms",
+    "translation": "Includes {ms} ms on server"
+  },
+  "bitstream.vvcUnpack": {
+    "source": "解析 {ms} ms",
+    "translation": "Unpack {ms} ms"
+  },
   "bitstream.weightBy": {
     "source": "统计口径",
     "translation": "Weight by"

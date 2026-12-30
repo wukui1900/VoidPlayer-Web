@@ -1,3 +1,6 @@
+import { overlayMode } from '../../../../shared/analysis/bitstream/vvc-overlay.ts';
+import { overlayDevice } from '../../../presentation/webgpu-presenter.ts';
+import { createGpuFill } from './gpu-fill.mjs';
 import { pictureCtuSize, drawCtuGrid, type CtuLayer } from './ctu-grid.ts';
 import { pictureId, matchesAnalysisLayout } from "../../../../shared/analysis/bitstream/contract.ts";
 import type {
@@ -25,6 +28,7 @@ export function createAnalysisOverlay(
   source: HTMLCanvasElement,
   geometryChanged?: () => void,
 ) {
+  let gpu: ReturnType<typeof createGpuFill>;
   const canvas = document.createElement("canvas");
   canvas.className = "analysis-picture-overlay";
   canvas.id = `bitstream-overlay-${slot}`;
@@ -162,6 +166,14 @@ export function createAnalysisOverlay(
     const layer = applied?.layer;
     const size = layer?.size ?? pictureCtuSize(result, result.containerHeader?.parameterSets ? undefined :
       session.getState().tracks.find(t => t.slot === slot)?.codecFeatures);
+    const device = fill === 'modes' && !highlight && result.blocks.length >= 2048 &&
+      result.blocks.length <= 524288 ? overlayDevice(source) : undefined;
+    if (device && gpu?.device !== device) {
+      gpu?.dispose();
+      gpu = createGpuFill(device);
+    }
+    const batch = device ? gpu : undefined;
+    batch?.begin(result.blocks.length, width, height, g.dpr);
     let blockIndex = 0;
     for (const b of result.blocks) {
       const idx = blockIndex++;
@@ -171,11 +183,14 @@ export function createAnalysisOverlay(
         y = Math.min(a.y, z.y),
         w = Math.abs(z.x - a.x),
         h = Math.abs(z.y - a.y);
+      if (x + w < rect.x || y + h < rect.y || x > rect.x + rect.width || y > rect.y + rect.height ||
+          x + w < 0 || y + h < 0 || x > g.width || y > g.height) continue;
       // Only the validated native trace distinguishes zero from negative Main10 QpY.
       const native = applied?.native?.get(b.y * result.width + b.x);
-      const qp = b.qp ?? native?.[4];
+      const preview = layer?.preview, position = b.y * result.width + b.x;
+      const qp = b.qp ?? native?.[4] ?? (preview && preview.words[preview.offsets.get(position)! + 2]);
       const key = fill === 'none' ? null : fill === 'qp' ? (qp === undefined ? null : String(Math.max(0, qp)))
-        : fill === 'modes' ? predictionType(b, activePredictions?.interFrame, native)
+        : fill === 'modes' ? (preview ? overlayMode(preview, position) : predictionType(b, activePredictions?.interFrame, native))
         : blockKeyInFrame(result, idx, b, fill, temporal);
       const match = highlight && matchesBlockFilter(result, idx, b, highlight, temporal);
       if (match) {
@@ -188,8 +203,13 @@ export function createAnalysisOverlay(
         } else {
           let color = colors.get(key);
           if (!color) { color = blockColor(fill, key); colors.set(key, color); }
-          ctx.fillStyle = color;
-          ctx.fillRect(x, y, w, h);
+          if (color !== 'transparent') {
+            if (batch) batch.add(x, y, w, h, color);
+            else {
+              ctx.fillStyle = color;
+              ctx.fillRect(x, y, w, h);
+            }
+          }
         }
       }
       if (boundaries) ctx.rect(x, y, w, h);
@@ -199,6 +219,8 @@ export function createAnalysisOverlay(
         textLabels.push({ text, x: x + w/2, y: y + h/2, scale });
       }
     }
+    batch?.paint(ctx);
+    canvas.dataset.renderer = batch ? 'webgpu' : 'canvas';
     if (boundaries) ctx.stroke();
     if (hasIntraLayer) {
       drawPredictionIntraLayer(ctx, activePredictions!.intraFrame!, activePredictions!, token, g, rect, boundaries, !!highlight);
@@ -213,7 +235,7 @@ export function createAnalysisOverlay(
       drawCtuGrid(ctx, result.width, result.height, { size, plane, grid, trace: layer?.trace, translationOnly: true },
         (x, y) => codedToViewport(x, y, current, g), undefined, false);
     }
-    if (layer?.trace?.schema === 'vvc-ctu-1' && activePredictions) {
+    if ((layer?.preview || layer?.trace?.schema === 'vvc-ctu-1') && activePredictions) {
       const current = token;
       for (const list of [5, 6]) {
         if (plane === list || !(list === 5 ? activePredictions.mvL0 : activePredictions.mvL1)) continue;
@@ -252,7 +274,7 @@ export function createAnalysisOverlay(
     canvas.dataset.fill = fill;
     canvas.dataset.filter = highlight ? `${highlight.dimension}:${highlight.key}` : '';
     canvas.dataset.predictionPlane = hasIntraLayer ? activePredictions!.plane : '';
-    const motionReady = result.codec === 'vvc' ? layer?.trace?.schema === 'vvc-ctu-1' : hasInterLayer;
+    const motionReady = result.codec === 'vvc' ? !!layer?.preview || layer?.trace?.schema === 'vvc-ctu-1' : hasInterLayer;
     canvas.dataset.predictionDetail = [
       hasIntraLayer && activePredictions!.intraDirections && 'intra',
       motionReady && activePredictions?.mvL0 && 'l0',
@@ -262,6 +284,7 @@ export function createAnalysisOverlay(
     metrics.draws++;
     if (metrics.drawTimesMs.length >= 2048) metrics.drawTimesMs.shift();
     metrics.drawTimesMs.push(performance.now() - started);
+    canvas.dataset.drawMs = metrics.drawTimesMs.at(-1)!.toFixed(1);
   };
   function findBlock(x: number, y: number) {
     if (canvas.hidden || !result || !token || !geometry || x < 0 || y < 0 || x >= geometry.width || y >= geometry.height) return null;
@@ -391,6 +414,7 @@ export function createAnalysisOverlay(
       predictions = value.predictions ?? null;
       draw();
     },
+    timing: () => canvas.hidden ? undefined : { renderer: canvas.dataset.renderer, ms: canvas.dataset.drawMs },
     ready: () => !canvas.hidden,
     hit: (x: number, y: number) => findBlock(x, y)?.block ?? null,
     hitWithDisplacement(x: number, y: number) {
@@ -409,6 +433,7 @@ export function createAnalysisOverlay(
       offFrame();
       offState();
       offGeometry();
+      gpu?.dispose();
       canvas.remove();
       hover.remove();
     },

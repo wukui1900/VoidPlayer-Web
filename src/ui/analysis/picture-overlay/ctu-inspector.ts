@@ -239,7 +239,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     sections.clear();
     group('General', { [unit]: '#' + index, AU: '#' + frame.picture.au, POC: refs?.poc, type: refs?.frameType,
       prediction: typeName, QP: qp, LFNST: row?.[17],
-      [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? 'VVdeC 3.0 + WASM' : 'libde265 + WASM') : 'WASM',
+      [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? trace.source : 'libde265 + WASM') : 'WASM',
     });
     group('Size', { [unit]: b.width + '×' + b.height, split: detail?.split, MTT: detail?.mttDepth,
       [t(msg('ctu.position', '左上角'))]: b.x + ', ' + b.y,

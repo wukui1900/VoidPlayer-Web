@@ -58,14 +58,14 @@ export function validateVvc(data: VvcData, frame: ReadonlyAnalysisResult, size: 
     byPosition.delete(key);
     validateSplits(row, size);
     if (!Array.isArray(tus) || !Array.isArray(runs)) throw Error('VVC records');
-    used.fill(0, 0, w*h);
+    if (tus.length > 1) used.fill(0, 0, w*h);
     let area = 0;
     for (const tu of tus) {
       if (!integers(tu, 6)) throw Error('VVC TU');
       const [tx, ty, tw, th, cbf, mts] = tu;
       if (tx < x || ty < y || tw <= 0 || th <= 0 || tx+tw > x+w || ty+th > y+h ||
           cbf < 0 || cbf > 7 || mts < 0 || mts > 5) throw Error('VVC TU bounds');
-      for (let j = ty-y; j < ty-y+th; ++j) for (let i = tx-x; i < tx-x+tw; ++i) {
+      if (tus.length > 1) for (let j = ty-y; j < ty-y+th; ++j) for (let i = tx-x; i < tx-x+tw; ++i) {
         if (used[j*w+i]++) throw Error('VVC TU overlap');
       }
       area += tw*th;

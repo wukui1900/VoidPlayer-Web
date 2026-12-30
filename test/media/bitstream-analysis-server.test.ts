@@ -1139,3 +1139,42 @@ test('automation HTTP API triggers, persists and queries streaming NR quality re
     await f.close();
   }
 });
+
+test('native VVC validates requests, reuses pictures and serves compressed binary traces', async t => {
+  const name = 'vvc-test.mp4';
+  try {
+    await access(process.env.VOIDPLAYER_VVDEC || '.run/vvdec-server/inspect');
+    await access(resolve('fixtures/video', name));
+  } catch { return t.skip('Optional native VVdeC build and VVC fixture required'); }
+  const f = await fixture(resolve('fixtures/video'), name);
+  const server = createMediaServer({ roots: [], library: f.library, onLog() {} });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const url = base + '/api/media/' + f.entry.id + '/bitstream-analysis/vvc-trace?v=' + f.entry.version;
+  const request = (au: number, origin = base, endpoint = url) => fetch(endpoint, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-voidplayer-action': 'bitstream-analysis' },
+    body: JSON.stringify({ au, start: 0, annex: false }),
+  });
+  try {
+    assert.equal((await request(0, 'http://other.invalid')).status, 403);
+    assert.equal((await request(2049)).status, 400);
+    assert.equal((await request(0, base, url.split('?')[0] + '?v=' + '0'.repeat(24))).status, 409);
+    const first = await request(0);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('x-voidplayer-vvc'), 'native');
+    assert.equal(first.headers.get('content-encoding'), 'gzip');
+    const data = Buffer.from(await first.arrayBuffer());
+    assert.equal(data.length, Number(first.headers.get('x-voidplayer-raw-length')));
+    assert.equal(data.readInt32LE(4), -100);
+    assert.equal(data.readInt32LE(8), 0);
+    const repeat = await request(0);
+    assert.equal(repeat.headers.get('x-voidplayer-vvc'), 'memory');
+    assert.deepEqual(Buffer.from(await repeat.arrayBuffer()), data);
+    const next = await request(1);
+    assert.equal(next.status, 200);
+    assert.notEqual(Buffer.from(await next.arrayBuffer()).readInt32LE(8), 0);
+  } finally {
+    await new Promise<void>(r => server.close(() => r()));
+    await f.close();
+  }
+});

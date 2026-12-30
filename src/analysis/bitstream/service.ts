@@ -750,6 +750,7 @@ export class BitstreamAnalysisService {
       `/api/bitstream-analysis/requests/${request.requestId}`,
       base,
     );
+    status.searchParams.set('wait', 'picture');
     const budget = new AnalysisPollingBudget(false);
     try {
       for (;;) {
@@ -796,7 +797,7 @@ export class BitstreamAnalysisService {
           const timer = setTimeout(() => {
             signal.removeEventListener("abort", abort);
             resolve();
-          }, 200);
+          }, 16);
           const abort = () => {
             clearTimeout(timer);
             reject(signal.reason);

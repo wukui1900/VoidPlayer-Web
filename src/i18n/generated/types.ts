@@ -604,6 +604,8 @@ export interface Sources {
   "bitstream.unsupportedContainer": "此封装暂不支持分析；首批仅支持普通 MP4";
   "bitstream.unsupportedLayout": "此画面布局或编码工具暂不支持精确遮罩";
   "bitstream.unsupportedQpDepth": "此位深的 QP 暂不支持，块和模式仍可查看";
+  "bitstream.vvcServer": "其中服务端 {ms} ms";
+  "bitstream.vvcUnpack": "解析 {ms} ms";
   "bitstream.weightBy": "统计口径";
   "bootstrap.brandDescription": "· 视频对比";
   "bootstrap.startupFailed": "页面未能加载";
@@ -2000,6 +2002,8 @@ export interface MessageParameters {
   "bitstream.unsupportedContainer": {  };
   "bitstream.unsupportedLayout": {  };
   "bitstream.unsupportedQpDepth": {  };
+  "bitstream.vvcServer": { "ms": string | number };
+  "bitstream.vvcUnpack": { "ms": string | number };
   "bitstream.weightBy": {  };
   "bootstrap.brandDescription": {  };
   "bootstrap.startupFailed": {  };

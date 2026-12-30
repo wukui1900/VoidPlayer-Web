@@ -1,3 +1,4 @@
+import { overlayMode, projectVvcTrace, readVvcOverlay } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { pictureCtuSize, drawCtuGrid } from '../../src/ui/analysis/picture-overlay/ctu-grid.ts';
 import { vvcDetail, type VvcBlock } from '../../shared/analysis/bitstream/vvc-blocks.ts';
 import { ctuAt, sliceInfo, parseTrace, unpackVvcTrace } from '../../shared/analysis/bitstream/ctu.ts';
@@ -620,7 +621,7 @@ test('HEVC slice prefixes survive binary transport and SAO imports reject mismat
   assert.throws(() => parseTrace(JSON.stringify(merged), { ...frame, width: 32 }));
 });
 
-test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confusing POC and AU', () => {
+test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confusing POC and AU', async () => {
   const frame = result();
   frame.codec = 'vvc';
   frame.width = frame.height = 32;
@@ -641,6 +642,50 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
       ...b[15].flatMap(t => [-103, ...t]), ...b[16].flatMap(m => [-104, ...m])])]);
   const hash = slice!.prefixHash!;
   assert.deepEqual(unpackVvcTrace(words, hash, frame), { ...trace, source: 'VVdeC WASM' });
+  const input = Int32Array.from([hash, ...words]);
+  const projected = projectVvcTrace(input);
+  const preview = readVvcOverlay(projected, frame);
+  assert.equal(overlayMode(preview, 0), 'bi');
+  assert.equal(projected.length, 16, 'affine motion is excluded from the main overlay');
+  assert.throws(() => readVvcOverlay(projected.slice(0, -1), frame));
+  assert.throws(() => readVvcOverlay(projected, { ...frame, height: 64 }));
+  const ordinary = input.slice();
+  ordinary[ordinary.indexOf(-102) + 10] = 0;
+  const vectors = readVvcOverlay(projectVvcTrace(ordinary), frame);
+  assert.deepEqual(Array.from(vectors.words.slice(11, 20)), [0, -1, 3, 0, -8, 0, 1, 2, -7]);
+  const { analyzeVvc } = await import('../../src/analysis/bitstream/vvdec.ts');
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'location'), fetchBefore = globalThis.fetch;
+  const base = 'http://localhost', media = base + '/api/media/' + 'a'.repeat(24), version = '?v=' + 'b'.repeat(24);
+  const source = { url: media + '/content' + version, size: 4096 };
+  const history = new Map();
+  try {
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL(base) });
+    let requests = 0;
+    globalThis.fetch = async (url, init) => {
+      requests++;
+      assert.equal(String(url), media + '/bitstream-analysis/vvc-trace' + version);
+      assert.equal(init?.method, 'POST');
+      assert.equal(JSON.parse(String(init?.body)).au, frame.picture.au);
+      const payload = JSON.parse(String(init?.body)).overlay ? projected : input;
+      return new Response(payload, { headers: { 'content-length': '50', 'x-voidplayer-raw-length': String(payload.byteLength) } });
+    };
+    const request = () => analyzeVvc({ source, annex: false }, frame, new AbortController().signal, history);
+    assert.deepEqual(await request(), { ...trace, source: 'VVdeC 3.0 native' });
+    assert.deepEqual(await request(), { ...trace, source: 'VVdeC 3.0 native' });
+    assert.equal(requests, 1);
+    history.clear();
+    const map = await analyzeVvc({ source, annex: false }, frame, new AbortController().signal, history, undefined, true);
+    assert.equal(map.schema, 'vvc-overlay');
+    assert.deepEqual(await request(), { ...trace, source: 'VVdeC 3.0 native' });
+    assert.equal(requests, 3, 'the inspector upgrades a projection to a full trace');
+    globalThis.fetch = async () => new Response(null, { status: 409 });
+    history.clear();
+    await assert.rejects(request, /rejected/);
+  } finally {
+    globalThis.fetch = fetchBefore;
+    if (original) Object.defineProperty(globalThis, 'location', original);
+    else Reflect.deleteProperty(globalThis, 'location');
+  }
   assert.throws(() => unpackVvcTrace(words.slice(0, -1), hash, frame));
   assert.throws(() => unpackVvcTrace(words, hash + 1, frame));
   const lines: number[][] = [];
