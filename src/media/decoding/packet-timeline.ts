@@ -141,15 +141,15 @@ export class PacketTimeline {
   async at(target:number,recycle?:ArrayBuffer,waitForGrowth=true):Promise<PacketFrame>{
     return this.run(target,async()=>{
       await this.start(target);this.anchor=this.cursor;
-      // The finite MPEG-2 adapter proves one frame picture per PES with known
-      // source PTS. Let the existing WASM receive ABI discard earlier decoded
-      // outputs before conversion/copy. Other layouts retain output-led seeks.
+      // Suppress the multi-megabyte copies of preroll frames. For VVC only
+      // use an exact indexed target; missing output falls back to a full seek.
       let minimum=Number.MIN_SAFE_INTEGER;
-      if(this.index.codec==='mpeg2video'&&this.decoder.kind==='ffmpeg-wasm'){
+      if((this.index.codec==='mpeg2video'||this.index.codec==='vvc')&&this.decoder.kind==='ffmpeg-wasm'){
         const {packets,order}=this.index;let lo=0,hi=order.length;
         while(lo<hi){const m=(lo+hi)>>>1;if(packets[order[m]].pts<=target)lo=m+1;else hi=m;}
         const floor=packets[order[Math.max(0,lo-1)]];
-        if(floor&&floor.identityKnown!==false)minimum=floor.pts;
+        if(floor && floor.identityKnown!==false && (this.index.codec==='mpeg2video' ||
+          (floor.pts===target && !this.index.displayOrder && this.identifyPictures))) minimum=floor.pts;
       }
       let previous:PacketFrame|null=null;
       try{

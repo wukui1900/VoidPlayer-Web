@@ -1187,3 +1187,22 @@ test('native VVC selects presentation neighbors across reordered B pictures', as
   packets[4].configuration = 1;
   assert.deepEqual(displayNeighbors(packets,0,0),[5,6,3,8]);
 });
+
+test('native VVC drains every picture from the 600-AU Elecard regression stream', { timeout: 300000 }, async t => {
+  const path = resolve('fixtures/video/NovosobornayaSquare_3840x2160.mp4');
+  const binary = resolve('.run/vvdec-server/inspect');
+  try { await access(path); await access(binary); }
+  catch { return t.skip('Requires Elecard 4K fixture and VVdeC server build'); }
+  const { stat } = await import('node:fs/promises');
+  const { fileVersion } = await import('../../server/file-stat.ts');
+  const { nativePictures } = await import('../../server/analysis/bitstream/native-vvc.ts');
+  const target = { path, version: fileVersion(await stat(path)), annex: false, start: 0, au: 0 };
+  let count = 0;
+  for await (const { au, result } of nativePictures(binary, target, t.signal)) {
+    assert.equal(au, count++);
+    assert.equal(result.readInt32LE(4), -100);
+    assert.equal(result.readInt32LE(12), 3840);
+    assert.equal(result.readInt32LE(16), 2160);
+  }
+  assert.equal(count, 600);
+});

@@ -1,11 +1,21 @@
 // Raw-plane kernel. Apple/CV compensation is available only through explicit
 // diagnostic modes, never inferred from a neutral startup probe.
 import { hdrPreviewWgsl } from './hdr-shader.ts';
-export const yuvKernel = `
+// Specialize the common 8-bit planar SDR path. The general shader's HDR,
+// packed-format and gamut branches are particularly costly on software GPUs.
+function kernel(planarSdr) {
+ return `
 @group(0) @binding(0) var<storage,read> bytes:array<u32>;
 @group(0) @binding(1) var<uniform> p:array<vec4f,12>;
-${hdrPreviewWgsl}
+${planarSdr ? '' : hdrPreviewWgsl}
 fn byteAt(i:u32)->u32{return (bytes[i/4u]>>((i%4u)*8u))&255u;}
+${planarSdr ? `
+fn planeCode(c:u32,xy:vec2f)->f32{
+ let info=bitcast<vec4u>(p[3u+c]);
+ let pos=vec2u(clamp(xy,vec2f(0),vec2f(info.zw)-1));
+ return f32(byteAt(info.x+pos.y*info.y+pos.x));
+}
+` : `
 fn codeAt(i:u32)->f32 {var v=byteAt(i);if(p[2].x>1){v=v|(byteAt(i+1u)<<8u);}return f32(v>>u32(p[2].y));}
 fn planeCode(c:u32,xy:vec2f)->f32{
  var plane=c;if(c>0u&&p[2].z>0){plane=1u;}
@@ -18,6 +28,7 @@ fn planeCode(c:u32,xy:vec2f)->f32{
  if(c>0u&&p[2].z>0){offset=bitcast<u32>(planeInfo.x)+u32(pos.y)*bitcast<u32>(planeInfo.y)+u32(pos.x)*u32(p[2].x)*2u+select(0u,u32(p[2].x),c==2u);}
  return codeAt(offset);
 }
+`}
 fn component(c:u32,xy:vec2f)->f32{
  if(c==0u){return planeCode(c,xy);}
  let pos=(xy-p[9].xy)/p[1].zw;let base=floor(pos);let w=fract(pos);
@@ -42,6 +53,7 @@ fn pixelAt(xy0:vec2f)->vec3f {
  }
  let kr=p[6].z;let kb=p[6].w;let kg=1-kr-kb;
  var rgb=vec3f(y+2*(1-kr)*cr,y-2*kb*(1-kb)/kg*cb-2*kr*(1-kr)/kg*cr,y+2*(1-kb)*cb);
+ ${planarSdr ? '' : `
  if(p[11].x>0.5){
    if(p[11].y>0.5){return hdrOutputP3(rgb,p[11].x,p[10],p[11].z);}
    rgb=hdrPreview(rgb,p[11].x,p[10]);
@@ -54,8 +66,9 @@ fn pixelAt(xy0:vec2f)->vec3f {
    else if(p[0].z==3){c=vec3f(dot(c,vec3f(1.660491,-0.587641,-0.072850)),dot(c,vec3f(-0.124550,1.132900,-0.008349)),dot(c,vec3f(-0.018151,-0.100579,1.118730)));}
    rgb=srgb(c);
  }
+ `}
  rgb=clamp(rgb,vec3f(0),vec3f(1));
- if(p[11].y>0.5){return sdrOutputP3(rgb);}
+ ${planarSdr ? '' : 'if(p[11].y>0.5){return sdrOutputP3(rgb);}'}
  return rgb;
 }
 struct V{@builtin(position) pos:vec4f,@location(0) uv:vec2f}
@@ -70,3 +83,7 @@ struct V{@builtin(position) pos:vec4f,@location(0) uv:vec2f}
  if(p[7].y>0){let a=floor(xy);let w=fract(xy);return vec4f(mix(mix(pixelAt(a),pixelAt(a+vec2f(1,0)),w.x),mix(pixelAt(a+vec2f(0,1)),pixelAt(a+vec2f(1,1)),w.x),w.y),1);}
  return vec4f(pixelAt(floor(xy+0.5)),1);
 }`;
+}
+
+export const yuvKernel = kernel(false);
+export const planarSdrKernel = kernel(true);

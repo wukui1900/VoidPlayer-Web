@@ -4,20 +4,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <deque>
 #ifdef __linux__
 #include <sys/resource.h>
 #endif
 
-static std::vector<int32_t> words;
+// A single decode call may reconstruct several pictures. Keep the wire
+// protocol one picture per reply, including delayed pictures at EOF.
+static std::deque<std::vector<int32_t>> pending;
+static size_t queuedWords;
 static int first;
 extern "C" bool vpWanted(int au) {
   if (au < first) return false;
-  words.push_back(au);
+  if (++queuedWords > 8388608) std::abort();
+  pending.emplace_back().push_back(au);
   return true;
 }
 extern "C" void vpWord(int value) {
-  if (words.size() >= 8388608) std::abort();
-  words.push_back(value);
+  if (++queuedWords > 8388608) std::abort();
+  pending.back().push_back(value);
 }
 
 int main() {
@@ -36,9 +41,8 @@ int main() {
   std::vector<unsigned char> buffer;
   uint32_t count;
   while (fread(&count, 4, 1, stdin) == 1) {
-    words.clear();
     if (count > 65536) return 3;
-    for (uint32_t n = 0; n < (count ? count : 1); ++n) {
+    for (uint32_t n = 0; n < (count ? count : unsigned(pending.empty())); ++n) {
       vvdecAccessUnit unit;
       vvdec_accessUnit_default(&unit);
       if (count) {
@@ -55,9 +59,13 @@ int main() {
       if (frame) vvdec_frame_unref(decoder, frame);
       if (result < 0 && result != VVDEC_TRY_AGAIN && result != VVDEC_EOF) return 6;
     }
-    uint32_t size = words.size();
+    uint32_t size = pending.empty() ? 0 : pending.front().size();
     if (!size && !count) break;
-    if (fwrite(&size, 4, 1, stdout) != 1 || fwrite(words.data(), 4, size, stdout) != size || fflush(stdout)) return 7;
+    if (fwrite(&size, 4, 1, stdout) != 1 || (size && fwrite(pending.front().data(), 4, size, stdout) != size) || fflush(stdout)) return 7;
+    if (size) {
+      queuedWords -= size;
+      pending.pop_front();
+    }
   }
   return vvdec_decoder_close(decoder) != VVDEC_OK;
 }

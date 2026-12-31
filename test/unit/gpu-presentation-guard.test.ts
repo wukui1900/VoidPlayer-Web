@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GpuPresentationGuard } from '../../src/presentation/gpu-presentation-guard.ts';
 import { retainPresentationFrame } from '../../src/presentation/retained-frame.ts';
-import { sharePixelFrame } from '../../src/media/decoding/pixel-frame.ts';
+import { createFrameHistory, sharePixelFrame } from '../../src/media/decoding/pixel-frame.ts';
 import { SessionResources } from '../../src/session/resources.ts';
 import { rgbaDescription } from '../../shared/media/frame-description.ts';
 import type { DecodedFrame } from '../../src/media/contract.ts';
@@ -173,4 +173,31 @@ test('REVIEW-02: refresh 不从已提交反推 source，空提交仍保留完整
   guard.beginInitialize(['A', 'B']);
   const { sources } = guard.beginRefresh();
   assert.deepEqual(sources, ['A', 'B']);
+});
+
+test('VVC history retains only proven adjacent outputs within its byte budget', () => {
+  const history = createFrameHistory(8);
+  const released: number[] = [];
+  const add = (ptsUs: number, previous?: number) => {
+    const frame = sharePixelFrame<DecodedFrame>({ kind: 'yuv', byteSize: 4, ptsUs, sourcePtsUs: ptsUs,
+      width: 1, height: 1, durationUs: 10, description: rgbaDescription(1, 1),
+      pixels: new Uint8ClampedArray(4), close() { released.push(ptsUs); } });
+    history.remember(frame, previous);
+    frame.close();
+  };
+  add(0);
+  add(41, 0);
+  const retained = history.get(40, false)!;
+  assert.equal(retained.ptsUs, 0);
+  const next = history.get(0, true)!;
+  assert.equal(next.ptsUs, 41);
+  next.close();
+  add(100);
+  assert.equal(history.get(0, false), undefined);
+  assert.equal(history.get(99, false), undefined);
+  assert.equal(history.get(41, true), undefined);
+  assert.deepEqual(released, []);
+  retained.close();
+  history.clear();
+  assert.deepEqual(released, [0, 41, 100]);
 });

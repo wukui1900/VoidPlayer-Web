@@ -1,4 +1,4 @@
-import { yuvKernel } from './webgpu-yuv-kernel.mjs';
+import { yuvKernel, planarSdrKernel } from './webgpu-yuv-kernel.mjs';
 import { uploadPixelBuffer } from './pixel-upload.ts';
 import { resolveYuvColor, validateYuv, yuvCoefficients, chromaOffset } from '../../shared/color/yuv-color.ts';
 import { getPresentationChannel, presentationChannelCode } from './presentation-channel.ts';
@@ -116,12 +116,18 @@ export async function createExternalSurface(canvas, sharedDevice, mode = 'extern
       const yuvInfo=await yuvModule.getCompilationInfo();if(yuvInfo.messages.some(m=>m.type==='error'))throw new Error(yuvInfo.messages.map(m=>m.message+' at '+m.lineNum).join('\n'));
       const yuvPipelines=new Map();
       for(const target of formats)yuvPipelines.set(target,await device.createRenderPipelineAsync({layout:'auto',vertex:{module:yuvModule,entryPoint:'vs'},fragment:{module:yuvModule,entryPoint:'fs',targets:[{format:target}]},primitive:{topology:'triangle-list'}}));
-      return { pipelines, bridgePipelines, yuvPipelines };
+      const planarModule = device.createShaderModule({code: planarSdrKernel});
+      const planarPipeline = await device.createRenderPipelineAsync({
+        layout: 'auto', vertex: {module: planarModule, entryPoint: 'vs'},
+        fragment: {module: planarModule, entryPoint: 'fs', targets: [{format: sdrFormat}]},
+        primitive: {topology: 'triangle-list'},
+      });
+      return { pipelines, bridgePipelines, yuvPipelines, planarPipeline };
     })();
     programs.set(programKey, compiling);
     void compiling.catch(() => { if (programs.get(programKey) === compiling) programs.delete(programKey); });
   }
-  const { pipelines, bridgePipelines, yuvPipelines } = await compiling;
+  const { pipelines, bridgePipelines, yuvPipelines, planarPipeline } = await compiling;
   yuvUniform=device.createBuffer({size:192,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   externalUniform=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const samplers = {nearest:device.createSampler(),linear:device.createSampler({minFilter:'linear',magFilter:'linear'})};
@@ -131,7 +137,8 @@ export async function createExternalSurface(canvas, sharedDevice, mode = 'extern
     beforeWrite(device,token);
     const isYuv=!!current.yuv && !enhanced;
     const copied = !isYuv && (enhanced || current.rgba || previewCurrent || mode === 'copy' || browserHdrBridge?.available && hdrTransfer(current.colorSpace?.transfer));
-    const pipeline = (isYuv ? yuvPipelines : copied ? bridgePipelines : pipelines).get(target);
+    const simple = isYuv && current.planarSdr && !hdrOutput && target === sdrFormat;
+    const pipeline = simple ? planarPipeline : (isYuv ? yuvPipelines : copied ? bridgePipelines : pipelines).get(target);
     let rect=[0,0,texture.width,texture.height];
     if(geometry&&!capture){const g=geometry,w=g.imageWidth*g.zoom*g.dpr,h=g.imageHeight*g.zoom*g.dpr;rect=[((g.width-g.imageWidth*g.zoom)/2+g.offsetX)*g.dpr,((g.height-g.imageHeight*g.zoom)/2+g.offsetY)*g.dpr,w,h];}
     device.queue.writeBuffer(externalUniform,0,new Float32Array([...rect,angle,enhanced?.width??current.displayWidth,enhanced?.height??current.displayHeight,Number(linear)]));
@@ -220,7 +227,11 @@ export async function createExternalSurface(canvas, sharedDevice, mode = 'extern
         width??=d.width;height??=d.height;
       }
       if (isRgba) validateDescription(frame.description, frame.pixels?.byteLength);
-      const next=isYuv||isRgba?{yuv:isYuv,rgba:isRgba,displayWidth:frame.description.width,displayHeight:frame.description.height,close(){}}:frame.clone();
+      const planarSdr = isYuv && mode === 'planes' && !yuvParams[2] && !yuvParams[44] &&
+        yuvParams[8] === 1 && !yuvParams[9] && !yuvParams[10] &&
+        !yuvParams[4] && !yuvParams[5] && frame.description.codedWidth === frame.description.width &&
+        frame.description.codedHeight === frame.description.height;
+      const next=isYuv||isRgba?{yuv:isYuv,planarSdr,rgba:isRgba,displayWidth:frame.description.width,displayHeight:frame.description.height,close(){}}:frame.clone();
       const previous=current, previousPreview=previewCurrent;
       const previousCompatibility = enhancementCompatible;
       current=next;previewCurrent=preview;

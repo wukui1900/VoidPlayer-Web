@@ -678,7 +678,7 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   ordinary[ordinary.indexOf(-102) + 10] = 0;
   const vectors = readVvcOverlay(projectVvcTrace(ordinary), frame);
   assert.deepEqual(Array.from(vectors.words.slice(11, 20)), [0, -1, 3, 0, -8, 0, 1, 2, -7]);
-  const { analyzeVvc } = await import('../../src/analysis/bitstream/vvdec.ts');
+  const { analyzeVvc, prepareVvcPreview } = await import('../../src/analysis/bitstream/vvdec.ts');
   const original = Object.getOwnPropertyDescriptor(globalThis, 'location'), fetchBefore = globalThis.fetch;
   const base = 'http://localhost', media = base + '/api/media/' + 'a'.repeat(24), version = '?v=' + 'b'.repeat(24);
   const source = { url: media + '/content' + version, size: 4096 };
@@ -699,8 +699,14 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
     assert.deepEqual(await request(), { ...trace, source: 'VVdeC 3.0 native' });
     assert.equal(requests, 1);
     history.clear();
+    prepareVvcPreview({ source, annex: false }, history, frame.picture.sourceVersion,
+      frame.picture.au, frame.metrics.startAu, new AbortController().signal);
+    assert.equal(requests, 2, 'overlap native projection with the block request');
     const map = await analyzeVvc({ source, annex: false }, frame, new AbortController().signal, history, undefined, true);
     assert.equal(map.schema, 'vvc-overlay');
+    prepareVvcPreview({ source, annex: false }, history, frame.picture.sourceVersion,
+      frame.picture.au, frame.metrics.startAu, new AbortController().signal);
+    assert.equal(requests, 2, 'cached projections skip speculative requests');
     assert.deepEqual(await request(), { ...trace, source: 'VVdeC 3.0 native' });
     assert.equal(requests, 3, 'the inspector upgrades a projection to a full trace');
     globalThis.fetch = async () => new Response(null, { status: 409 });

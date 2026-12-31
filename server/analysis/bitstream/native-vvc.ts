@@ -103,7 +103,7 @@ export async function* nativePictures(binary: string, target: VvcTarget, signal:
         // Keep the offline CLI linear. Interactive sessions only examine a bounded reorder window.
         const upcoming = maxAdvance === 2048 ? displayNeighbors(input.packets, index, start) : [];
         yield { au: index, result, upcoming };
-        if (!parts.length) return;
+        // Keep draining delayed pictures until all submitted AUs have a trace.
       }
     } finally {
       signal.removeEventListener('abort', stop);

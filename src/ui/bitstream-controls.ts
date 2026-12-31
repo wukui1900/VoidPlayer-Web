@@ -1,7 +1,7 @@
 import { frameLabel, resolveFrameLabel } from './analysis/frame-label.ts';
 import { overlayMode } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { installStreamInfo } from './stream-info.ts';
-import { analyzeVvc, releaseVvcWorker, type VvcHistory, type VvcTiming } from '../analysis/bitstream/vvdec.ts';
+import { analyzeVvc, prepareVvcPreview, releaseVvcWorker, type VvcHistory, type VvcTiming } from '../analysis/bitstream/vvdec.ts';
 import { inspectCtu } from './analysis/picture-overlay/ctu-inspector.ts';
 import { analysisRetryButton } from './analysis/retry.ts';
 import { SLOTS } from '../../shared/review/model.ts';
@@ -882,6 +882,19 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       const current = session.getPresentedFrame(slot);
       if (!requested || current?.commit !== requested.commit || current.generation !== requested.generation) {
         return;
+      }
+      if (current.picture && wantsVvcData() && inspecting?.slot !== slot &&
+          lastState.tracks.some(track => track.slot === slot && track.codec === 'vvc')) {
+        const { au, sourceVersion } = current.picture;
+        const input = session.vvcInspectionSource(slot);
+        if (input && 'url' in input.source) {
+          const chart = session.queryBitstreamDiagrams(slot, au, 1);
+          const picture = chart?.pictures.find(p => p.picture.au === au);
+          const start = picture?.gop?.startAu ?? (au === 0 ? 0 : undefined);
+          if (start !== undefined && chart?.sourceVersion === sourceVersion) {
+            prepareVvcPreview(input, entry.history ??= new Map(), sourceVersion, au, start, controller.signal);
+          }
+        }
       }
       const result = await session.requestBitstreamAnalysis(slot, controller.signal);
       controller.signal.throwIfAborted();

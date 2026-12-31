@@ -256,6 +256,10 @@ export function gpuPaint(source:HTMLCanvasElement,frame:DecodedFrame){
     entry.surface.setGeometry(entry.geometry,rotation);
     resource = frame.kind === 'video-sample' ? frame.sample!.toVideoFrame() : undefined;
     entry.surface.present(resource ?? frame, undefined, undefined, preview);
+    // Avoid saturating the browser upload pool with queued UHD software draws.
+    if (frame.kind === 'yuv' && !overlayDevice(source)) {
+      frame.presentationFence = entry.surface.drain().catch(() => {});
+    }
   }
   catch (error) {
     entry.disabled = true;

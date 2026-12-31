@@ -11,6 +11,8 @@ import type { AnalysisAxis, AnalysisCapability, AnalysisQuery, AnalysisRank, Ana
 export type MediaInfoChange={revision:number;reason:'index'|'presented-frame'|'identity'|'cached-metadata'|'decoder';changed:string[];before:MediaInfo;after:MediaInfo};
 export interface DecodedFrame extends FrameInfo {
   presentedCommit?: number;
+  /** Software GPU completion, used only to bound outstanding playback submissions. */
+  presentationFence?: Promise<void>;
   readonly sourcePicture?: import('../../shared/analysis/bitstream/contract.ts').SourcePictureKey;
   /** Filled only by the presenter after a successful paint; never decoder tags. */
   presentation?: PresentationInfo;

@@ -1,5 +1,5 @@
 import type { JsPacketFormat } from '../../../shared/media/containers/matroska-packet-index.ts';
-import { sharePixelFrame } from './pixel-frame.ts';
+import { createFrameHistory, sharePixelFrame } from './pixel-frame.ts';
 import { JS_PACKET_IDENTITIES, FLV_MEDIA_INDEX_IDENTITY } from '../../../shared/media/indexing/media-index-identity.ts';
 import { decodeThreadsForCodec, lightPlaybackThreads, wasmThreadMode } from '../policy/wasm-threads.ts';
 import { referenceVersion } from '../../../shared/media/io/media-reference.ts';
@@ -132,6 +132,8 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
     let disposed = false, spare: ArrayBuffer | undefined;
     const pictureVersion = () => info.source ? `${info.source.id}@${referenceVersion(info.source.url)}` : info.id;
     const verifiedFrame = createVerifiedFrameHandoff(pictureVersion);
+    const history = createFrameHistory();
+    let historyVersion = pictureVersion();
     let serial = Promise.resolve();
     let indexing: Promise<void> | undefined;
     const indexWaiters = new Set<() => void>();
@@ -220,12 +222,21 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
         if (disposed) throw new Error('媒体已释放。');
         await restoreThreadBudget(pts);
         if (disposed) throw new Error('媒体已释放。');
+        const useHistory = info.codec === 'vvc' && info.decoder === 'ffmpeg-wasm' && info.indexState === 'complete';
+        if (useHistory) {
+          const version = pictureVersion();
+          if (historyVersion !== version) { history.clear(); historyVersion = version; }
+          const hit = history.get(pts, next);
+          if (hit) return hit;
+        }
         const recycle = spare; spare = undefined;
         const frame = await activeRpc.call(next?'next':'at', {pts:pts+info.firstPtsUs,recycle}, recycle ? [recycle] : [], 60000, true);
         if(!frame)return null;
         inputWaitMs += frame.inputWaitMs ?? 0;
         if (info.indexState === 'building' && !indexing && backgroundTimer === undefined) backgroundTimer = setTimeout(() => { if (!disposed) void completeIndex().catch(() => {}); }, 0);
-        return toDecodedFrame(frame);
+        const decoded = await toDecodedFrame(frame);
+        if (useHistory && !disposed) history.remember(decoded, next ? pts : undefined);
+        return decoded;
       });
       serial = task.then(() => {}, () => {});
       return task;
@@ -296,6 +307,7 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
       if (disposed) throw new Error('媒体已释放。');
       loadAborted(signal);
       verifiedFrame.clear();
+      history.clear();
       const previousMode = presentationMode;
       const validateFirst = async () => {
         const frame = await source.frameAt(0);
@@ -502,7 +514,7 @@ export async function openPacketMedia(container: 'flv' | 'mp4' | JsPacketFormat,
           if (info.indexState === 'building') void completeIndex().catch(() => {});
         }
       },
-      dispose() { if (!disposed) { verifiedFrame.clear(); stopMetadata(); stopAudio(); deactivateVerifiedNativeYuv(); disposed = true; yuvPool.dispose(); wakeIndex(); activeRpc.onIndexProgress = undefined; activeRpc.onIndexWaiting = undefined; clearTimeout(backgroundTimer); source.onInfoChange = undefined; source.onCachedAudio = undefined; activeRpc.onCachedAudio = undefined; spare = undefined; releaseReservation(); activeRpc.terminate(); } },
+      dispose() { if (!disposed) { verifiedFrame.clear(); history.clear(); stopMetadata(); stopAudio(); deactivateVerifiedNativeYuv(); disposed = true; yuvPool.dispose(); wakeIndex(); activeRpc.onIndexProgress = undefined; activeRpc.onIndexWaiting = undefined; clearTimeout(backgroundTimer); source.onInfoChange = undefined; source.onCachedAudio = undefined; activeRpc.onCachedAudio = undefined; spare = undefined; releaseReservation(); activeRpc.terminate(); } },
     };
     const baseFrameAt=source.frameAt.bind(source),baseFramesAfter=source.framesAfter.bind(source),baseFramesFrom=source.framesFrom.bind(source),baseFramesFollowing=source.framesFollowing?.bind(source);
     activateVerifiedNativeYuv=adapter=>{

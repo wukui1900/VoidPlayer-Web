@@ -1039,6 +1039,7 @@ export class ReviewSession {
         growth?.blocked.add(axis);
       }
     };
+    const inFlight = new Set<Promise<void>>();
     let lastTick = start, lastEmit = start, lastSample = start, lastProgress = start;
     let cancelTick: (() => void) | undefined;
     const stop = () => { readers.forEach(r => r.suspend()); cancelTick?.(); };
@@ -1053,6 +1054,14 @@ export class ReviewSession {
         if (!active()) break;
         const now = performance.now();
         const elapsed = now - lastTick; lastTick = now;
+        // A blocked UI thread cannot service worker messages. Charge the decode
+        // watchdog only for intervals during which the event loop could run.
+        lastProgress += Math.max(0, elapsed - 1000);
+        if (inFlight.size >= 2) {
+          if (now - lastProgress > 15000) throw new Error('GPU presentation timeout');
+          metrics.waitingMs += elapsed;
+          continue;
+        }
         readers.forEach((reader, i) => { if (reader.error && !entries[i][1].failure) this.failTrack(...entries[i], reader.error); });
         if (!entries.some(([, t]) => !t.failure)) throw new Error('所有轨道均已停用，请重新载入片源。');
         // A future indexed frame proves coverage, including VFR timestamp gaps.
@@ -1145,6 +1154,12 @@ export class ReviewSession {
           try {
             if (frame.ptsUs !== track.frame?.ptsUs) {
               this.presentFrame(slot, track, frame);
+              const fence = frame.presentationFence;
+              if (fence) {
+                inFlight.add(fence);
+                const done = () => inFlight.delete(fence);
+                void fence.then(done, done);
+              }
               metrics.draw(slot, performance.now(), dropped);
             }
           } catch (error) { this.failTrack(slot, track, error); } finally { frame.close(); }

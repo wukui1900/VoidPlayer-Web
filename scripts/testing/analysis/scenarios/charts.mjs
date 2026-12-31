@@ -555,11 +555,15 @@ const { page, artifact, phase, checkpoint, limitsDir, requests, rows, call, stab
         assert.equal((await call('get_review_session')).positionUs, inspectionPosition, 'keyboard inspection does not trigger global frame stepping');
         const sections = await card.locator('.analysis-card-section:visible').evaluateAll(parts => parts.map(part => ({
           title:part.querySelector('strong').textContent, rect:part.getBoundingClientRect().toJSON(),
-          labelWidth:part.querySelector('tbody th').getBoundingClientRect().width,
         })));
         assert.deepEqual(sections.map(part=>part.title), ['码流','NALU','帧参考']);
         assert.ok(sections.every(part=>Math.abs(part.rect.y-sections[0].rect.y)<1), 'the three sections sit alongside');
-        assert.ok(Math.abs(sections[0].labelWidth-72)<1, 'stream metrics retain their label column');
+        const labelFits = await card.locator('.analysis-stream-grid [data-metric="display"] th').evaluate(cell => {
+          const text = document.createRange();
+          text.selectNodeContents(cell);
+          return text.getClientRects().length === 1 && cell.scrollWidth <= cell.clientWidth + 1;
+        });
+        assert.ok(labelFits, 'Stream/Display fits on one line without clipping');
         assert.equal(await card.locator('[data-stream-au]:not([data-list] span)').count(), 1, 'linked views share one frame label');
         assert.doesNotMatch(await card.innerText(), /POC/);
         assert.ok(sections[1].rect.x > sections[0].rect.x+sections[0].rect.width && sections[2].rect.x > sections[1].rect.x+sections[1].rect.width,'sections occupy distinct horizontal columns');
