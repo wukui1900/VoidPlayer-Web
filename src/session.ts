@@ -357,6 +357,13 @@ export class ReviewSession {
     }, intent, target);
     return progress;
   }
+  // Reference labels only need a timestamp. Avoid cloning NAL and quality data on every hover.
+  bitstreamFrameTime(slot: Slot, au: number, sourcePtsUs?: number) {
+    const track = this.tracks.get(slot);
+    if (!track || track.failure) return;
+    const pts = sourcePtsUs ?? this.bitstream.queries?.sourcePtsAt(trackSourceVersion(track.source), au);
+    if (pts != null) return pts - track.source.info.firstPtsUs + track.offsetUs;
+  }
   queryBitstreamDiagrams(slot: Slot, startAu?: number, limit = 128) {
     return this.bitstream.queryDiagrams(slot, this.tracks.get(slot), this.getPresentedFrame(slot), startAu, limit);
   }

@@ -1433,17 +1433,9 @@
     "source": " · DTS序 —（解码 PTS 不在包表内，不猜测）",
     "translation": " · DTS order — (decode PTS is not in the packet table; no guessing)"
   },
-  "analysis.frameTitleDtsOrdinal": {
-    "source": " · DTS序 #{ordinal}（解码顺序号）",
-    "translation": " · DTS order #{ordinal} (decode order)"
-  },
   "analysis.frameTitleProvisional": {
     "source": "（索引构建中，暂定）",
     "translation": " (index still building; provisional)"
-  },
-  "analysis.frameTitlePtsRank": {
-    "source": " · PTS序 #{rank}",
-    "translation": " · PTS order #{rank}"
   },
   "analysis.frameTitlePtsTotal": {
     "source": " / 共 {total} 帧",

@@ -300,11 +300,11 @@ function formatMvComponent(quarter: number): string {
   return `${value > 0 ? '+' : ''}${Number.isInteger(value) ? value : value.toFixed(2).replace(/0$/, '')}`;
 }
 
-export function describeInterRecord(codec: PredictionCodec, record: InterRecord): string[] {
+export function describeInterRecord(codec: PredictionCodec, record: InterRecord, label: (au: number) => string): string[] {
   const parts: string[] = [];
   if (codec === 'hevc') {
-    if (record.l0) parts.push(`L0[${record.l0.index}]→AU ${record.l0.au} (${formatMvComponent(record.l0.x)}, ${formatMvComponent(record.l0.y)})`);
-    if (record.l1) parts.push(`L1[${record.l1.index}]→AU ${record.l1.au} (${formatMvComponent(record.l1.x)}, ${formatMvComponent(record.l1.y)})`);
+    if (record.l0) parts.push(`L0[${record.l0.index}]→${label(record.l0.au)} (${formatMvComponent(record.l0.x)}, ${formatMvComponent(record.l0.y)})`);
+    if (record.l1) parts.push(`L1[${record.l1.index}]→${label(record.l1.au)} (${formatMvComponent(record.l1.x)}, ${formatMvComponent(record.l1.y)})`);
     if (record.merge && record.mergeIndex !== null) parts.push(`Merge #${record.mergeIndex}`);
     return parts;
   }

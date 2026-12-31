@@ -1,3 +1,4 @@
+import { frameLabel } from '../frame-label.ts';
 import { regionStats } from '../../../../shared/analysis/bitstream/visualization.ts';
 import { vvcDetail, type VvcBlock } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
@@ -13,7 +14,7 @@ const fmt = (record: object) => Object.entries(record).filter(([, v]) => v !== u
   .map(([key, value]) => key + '  ' + (value ?? '—')).join('\n');
 
 export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features: CodingFeatures | undefined,
-  initial: {x: number; y: number}, signal: AbortSignal, apply: (layer: CtuLayer | null) => void, select: (block: AnalysisBlock) => void, previous?: CtuLayer) {
+  initial: {x: number; y: number}, signal: AbortSignal, apply: (layer: CtuLayer | null) => void, select: (block: AnalysisBlock) => void, previous?: CtuLayer, resolveId?: (au: number, update: (id: string) => void) => void) {
   const sidebar = document.createElement('aside');
   sidebar.className = 'ctu-inspector';
   sidebar.innerHTML = `<header><strong></strong><button type="button">×</button></header>
@@ -115,9 +116,13 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   let complete = false;
   let intra: IntraFrame | undefined, inter: InterFrame | undefined;
   let view = { x: 0, y: 0, width: frame.width, height: frame.height };
-  const title = name + '  ·  ' + frame.codec.toUpperCase() + '  ·  AU ' + frame.picture.au + '  ·  ' + frame.width + '×' + frame.height;
-  sidebar.querySelector('strong')!.textContent = title;
-  sidebar.setAttribute('aria-label', title);
+  function setTitle(id: string) {
+    const title = [name, frame.codec.toUpperCase(), id, frame.width + '×' + frame.height].join(' · ');
+    sidebar.querySelector('strong')!.textContent = title;
+    sidebar.setAttribute('aria-label', title);
+  }
+  setTitle(frameLabel(frame.picture.au));
+  resolveId?.(frame.picture.au, setTitle);
   sidebar.querySelector('small')!.textContent = t(msg('ctu.gestures', '左键选块 · Ctrl + 左键拖动画笔'));
   close.title = t(msg('ctu.close', '关闭检查器'));
   close.setAttribute('aria-label', close.title);
@@ -188,7 +193,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
           && !/idx|index|mode|ref|selector|selection|qp|depth|filter|gpm/i.test(key)) continue;
       const term = document.createElement('dt'), cell = document.createElement('dd');
       term.textContent = key;
-      cell.textContent = String(value);
+      if (value instanceof HTMLElement) cell.append(value);
+      else cell.textContent = String(value);
       rows.append(term, cell);
     }
     if (!rows.childElementCount) return;
@@ -324,8 +330,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     summary.replaceChildren(chip, unit + ' #' + index + ' · ' + b.width + '×' + b.height + ' · ' + typeName + ' · QP ' + qp);
     fields.replaceChildren();
     sections.clear();
-    group('General', { [unit]: '#' + index, AU: '#' + frame.picture.au, POC: refs?.poc, type: refs?.frameType,
-      prediction: typeName, QP: qp, LFNST: row?.[17],
+    group('General', { [unit]: '#' + index, type: refs?.frameType,
+      prediction: typeName, QP: qp, LFNST: row?.[17] || undefined,
       [t(msg('ctu.source', '数据来源'))]: trace ? (vvc ? trace.source : 'libde265 + WASM') : 'WASM',
     });
     group('Size', { [unit]: b.width + '×' + b.height, split: detail?.split, MTT: detail?.mttDepth,
@@ -341,7 +347,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         (qp - ctu.meanQP).toFixed(2) : undefined,
     });
     if (detail) {
-      const { tu, motion, split, mttDepth, lfnst, ...cu } = detail;
+      const { tu, motion, split, mttDepth, lfnst, amvr, ...cu } = detail;
       group('PU', cu, 'VVC');
       group('TU', tu, 'Y');
       ctx.strokeStyle = '#fff';
@@ -352,10 +358,10 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         ctx.strokeStyle = '#ff9940';
         ctx.strokeRect(motion.x, motion.y, 4, 4);
         for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
-          group('MV', { POC: mv.poc,
+          group('MV', { AMVR: i && motion.l0 ? undefined : amvr,
             '↗ 4×4': '(' + (motion.x + mv.dx) + ', ' + (motion.y + mv.dy) + ')',
-            MV: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
-          arrow(mv.dx, mv.dy, i ? '#0066ff' : '#ff0000', b);
+            MV: '(' + mv.dx * 16 + ', ' + mv.dy * 16 + ') / 16', Δ: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
+          arrow(mv.dx, mv.dy, i ? '#00ff00' : '#ff0000', b);
         }
       }
     }
@@ -392,14 +398,17 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     }
     if (record) {
       const { l0, l1, ...rest } = record;
-      group('PU', rest, describeInterRecord(frame.codec, record).join(' '));
+      group('PU', rest, frame.codec === 'hevc' ? 'HEVC' : describeInterRecord(frame.codec, record, frameLabel).join(' '));
       for (const [i, mv] of [l0, l1].entries()) if (mv) {
         const dx = mv.x/mv.denominator, dy = mv.y/mv.denominator;
+        const ref = document.createElement('span');
+        ref.textContent = frameLabel(mv.au);
+        resolveId?.(mv.au, label => ref.textContent = label);
         group('MV', {
-          MV: '(' + mv.x + ', ' + mv.y + ') / ' + mv.denominator,
+          Ref: ref, MV: '(' + mv.x + ', ' + mv.y + ') / ' + mv.denominator,
           Δ: '(' + dx + ', ' + dy + ') px', '|MV|': Math.hypot(dx, dy).toFixed(2) + ' px',
-        }, 'L' + i + ' → AU ' + mv.au);
-        arrow(dx, dy, i ? '#0066ff' : '#ff0000', record);
+        }, 'L' + i + '[' + mv.index + ']');
+        arrow(dx, dy, i ? '#00ff00' : '#ff0000', record);
       }
     }
     if (!detail && !record && !y && !chroma) fields.append(complete ? t(msg('ctu.noPu', '当前块没有可用的预测明细')) :
@@ -412,7 +421,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       for (const run of row[16]) {
         const line = document.createElement('div');
         const refs = [1,5].filter(k => run[k] >= 0).map(k =>
-          'L' + (k === 1 ? 0 : 1) + '[' + run[k] + '] POC ' + run[k+1] + ' (' + run[k+2]/16 + ', ' + run[k+3]/16 + ') px');
+          'L' + (k === 1 ? 0 : 1) + '[' + run[k] + '] (' + run[k+2] + ', ' + run[k+3] + ') / 16');
         line.textContent = '#' + cell + ' × ' + run[0] + ' · ' + refs.join(' / ');
         list.append(line);
         cell += run[0];

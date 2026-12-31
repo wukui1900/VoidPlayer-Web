@@ -15,6 +15,8 @@ test('QP defaults off for fresh and legacy preferences while explicit saved choi
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
   assert.deepEqual(loadAnalysisPreferences().loadMetrics, ['bitrate']);
+  assert.equal(loadAnalysisPreferences().showBitrate, false);
+  assert.deepEqual(loadAnalysisPreferences().diagrams, ['size', 'references']);
   values.set('voidplayer.analysis.v1', JSON.stringify({ showBitrate: true, showSize: true }));
   assert.deepEqual(loadAnalysisPreferences().loadMetrics, ['bitrate']);
   values.set(PREF_KEY, JSON.stringify({ loadMetrics: ['bitrate', 'qp'] }));

@@ -1,3 +1,4 @@
+import { frameLabel } from './frame-label.ts';
 import type { Slot } from '../../../shared/review/model.ts';
 import type { InspectionState, TrackInspection } from '../../../shared/analysis/metadata/inspection.ts';
 import { t, msg } from '../../i18n.ts';
@@ -142,8 +143,7 @@ export function installAnalysisCard(canvas: HTMLCanvasElement, options: {
       { key: 'bitrate', label: t(msg("analysis.bitrate", "码率")) },
       { key: 'rate', label: t(msg("analysis.frameRate", "帧率")) },
       { key: 'size', label: t(msg("analysis.frameSize", "帧大小")) },
-      { key: 'display', label: 'Display' },
-      { key: 'stream', label: 'Stream' },
+      { key: 'display', label: 'Stream/Display' },
       { key: 'qp', label: 'QP' },
     ] as const;
     for (const { key, label } of rows) {
@@ -196,13 +196,12 @@ export function installAnalysisCard(canvas: HTMLCanvasElement, options: {
         delete display.dataset.displayPts;
         delete display.dataset.streamAu;
       }
-      const vals: Record<string, string> = { bitrate:b, rate:f, size:s, display:'—',
-        stream:sample ? '#' + sample.decodeOrdinal : '—', qp:qp?.toFixed(2) ?? '—' };
+      const vals: Record<string, string> = { bitrate:b, rate:f, size:s, display:sample ? frameLabel(sample.decodeOrdinal) : '—', qp:qp?.toFixed(2) ?? '—' };
       for (const [m, text] of Object.entries(vals)) {
         const el = flCells.get(`${m}:${tr.slot}`);
         if (el) {
           const known = text !== '—' && (tr.coverageState === 'known' || (m === 'bitrate' ? tr.bitrate.value : m === 'rate' ? tr.localRate.value : null) != null);
-          analysisMetricValue(el, text, known ? m === 'bitrate' ? 'Mbps' : m === 'size' ? 'KiB' : ['qp','display','stream'].includes(m) ? undefined : insp.axis === 'dts' ? '/s' : 'fps' : undefined);
+          analysisMetricValue(el, text, known ? m === 'bitrate' ? 'Mbps' : m === 'size' ? 'KiB' : ['qp','display'].includes(m) ? undefined : insp.axis === 'dts' ? '/s' : 'fps' : undefined);
         }
       }
     }

@@ -258,9 +258,9 @@ export function drawPredictionInterLayer(
       }
     }
   }
-  // HEVC L0 (red) and L1 (blue) motion vectors.
+  // HEVC L0 (red) and L1 (green) motion vectors.
   if (l0Vectors.length) strokeVectors(ctx, l0Vectors, '#ff0000');
-  if (l1Vectors.length) strokeVectors(ctx, l1Vectors, '#0066ff');
+  if (l1Vectors.length) strokeVectors(ctx, l1Vectors, '#00ff00');
 }
 
 export function activePredictionRect(

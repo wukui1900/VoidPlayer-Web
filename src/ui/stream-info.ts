@@ -1,3 +1,4 @@
+import { frameLabel, resolveFrameLabel } from './analysis/frame-label.ts';
 import { naluName } from '../../shared/analysis/bitstream/diagrams.ts';
 import { regionStats } from '../../shared/analysis/bitstream/visualization.ts';
 import type { ReviewSession } from '../session.ts';
@@ -89,7 +90,7 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
         row(predictionLabel(k), k === 'inter' ? t(msg('stream.unknown','方向未知')) : k.toUpperCase(), predictionColors[k]);
       section(t(msg('stream.motion','运动矢量')));
       row('L0','Δx, Δy (px)','#ff0000');
-      row('L1','Δx, Δy (px)','#0066ff');
+      row('L1','Δx, Δy (px)','#00ff00');
       for (const [title, gradient, low, high] of [
         ['QP', qpGradient, t(msg('bitstream.lowQp', '低 QP')), t(msg('bitstream.highQp', '高 QP'))],
         [t(msg('bitstream.codedSize', '编码大小')), 'linear-gradient(to right,' + bitBandColors.join(',') + ')','0 bit','≥ 4 KiB'],
@@ -121,8 +122,8 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
       return;
     }
     const refs = frame.references;
-    row('AU', frame.picture.au);
-    row('POC', refs?.poc);
+    const current = row('Stream/Display', frameLabel(frame.picture.au));
+    resolveFrameLabel(session, slot, frame.picture.au, frame.sourcePtsUs, label => current.textContent = label);
     row(t(msg('stream.type','帧类型')),refs?.frameType);
     if (tab === 1) {
       row('PTS (µs)',frame.sourcePtsUs);
@@ -177,7 +178,9 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
         if (refs?.state !== 'ready') continue;
         for (const edge of edges ?? []) {
           const ref = session.queryBitstreamDiagrams(slot,edge.au,1)?.pictures.find(p=>p.picture.au===edge.au);
-          const cell = row('AU '+edge.au, ref?.references ? ref.references.frameType+' · POC '+ref.references.poc : '—');
+          const cell = row(frameLabel(edge.au), ref?.references?.frameType);
+          const name = cell.previousElementSibling!;
+          if (ref) resolveFrameLabel(session, slot, edge.au, ref.sourcePtsUs, label => name.textContent = label);
           if (!ref || busy) continue;
           const jump = document.createElement('button');
           jump.type = 'button';

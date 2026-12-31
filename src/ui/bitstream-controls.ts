@@ -1,3 +1,4 @@
+import { frameLabel, resolveFrameLabel } from './analysis/frame-label.ts';
 import { overlayMode } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { installStreamInfo } from './stream-info.ts';
 import { analyzeVvc, releaseVvcWorker, type VvcHistory, type VvcTiming } from '../analysis/bitstream/vvdec.ts';
@@ -138,12 +139,19 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       render();
     },
   });
+  function showFrameId(slot: Slot, frame: ReadonlyAnalysisResult, target: HTMLElement, suffix = '') {
+    const initial = frameLabel(frame.picture.au) + suffix;
+    target.textContent = initial;
+    resolveFrameLabel(session, slot, frame.picture.au, frame.sourcePtsUs, id => {
+      if (target.textContent === initial && cached(slot) === frame) target.textContent = id + suffix;
+    });
+  }
   const inspector = installFrameInspector($('bitstream-frame-inspector'), () => render(), value => {
     filter = value; updateDisplay();
   }, (slot, frame) => requestInter(slot, frame, true)?.pending, life.signal, (slot, frame) => {
     const req = entries.get(slot)?.intra;
     return req?.frame && req.key === interKey(frame) ? req.frame : undefined;
-  });
+  }, showFrameId);
   const inspectButton = $<HTMLButtonElement>('bitstream-ctu');
   let pendingClick: { slot: Slot; key: string; x: number; y: number } | undefined;
   let inspection: ReturnType<typeof inspectCtu> | undefined;
@@ -200,7 +208,8 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
       if (entries.get(slot) !== entry || !entry.enabled || !cached(slot) || interKey(cached(slot)!) !== key) return;
       entry.ctu = layer ? { key, layer } : undefined;
       entry.overlay?.setCtu(frame, layer);
-    }, block => entry.overlay?.setSelection(frame, block), entry.ctu?.key === key ? entry.ctu.layer : undefined);
+    }, block => entry.overlay?.setSelection(frame, block), entry.ctu?.key === key ? entry.ctu.layer : undefined,
+      (au, update) => resolveFrameLabel(session, slot, au, au === frame.picture.au ? frame.sourcePtsUs : undefined, update));
     if (frame.codec === 'vvc' && !(entry.ctu?.key === key && entry.ctu.layer.trace)) {
       if (entry.vvc?.failed) stopVvc(entry);
       ensureVvc(slot, entry, frame);
@@ -281,7 +290,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
     mv.setAttribute('aria-pressed', String(visible() && wantsInterLayer()));
     level.value = String(opacity);
     const status = entry?.message || (entry?.vvc?.failed ? t(msg('ctu.vvFailed', 'VVdeC 分析不可用，可手动导入 JSON。')) :
-      entry?.vvc || entry?.request ? '…' : frame ? 'AU ' + frame.picture.au + ' · POC ' + (frame.references?.poc ?? '—') : '');
+      entry?.vvc || entry?.request ? '…' : frame?.references?.frameType ?? '');
     const text = opacity + '%  ' + status;
     if (info.textContent !== text) info.title = info.textContent = text;
   }
@@ -895,6 +904,19 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
   function scheduleHover() {
     if (hoverPointer && !hoverFrame && !life.signal.aborted) hoverFrame = requestAnimationFrame(updateHover);
   }
+  const hoverIds = new WeakMap<ReadonlyAnalysisResult, Map<number, string>>();
+  function hoverReference(slot: Slot, frame: ReadonlyAnalysisResult, au: number) {
+    let labels = hoverIds.get(frame);
+    if (!labels) hoverIds.set(frame, labels = new Map());
+    if (!labels.has(au)) {
+      labels.set(au, frameLabel(au));
+      resolveFrameLabel(session, slot, au, undefined, label => {
+        labels.set(au, label);
+        scheduleHover();
+      });
+    }
+    return labels.get(au)!;
+  }
   function updateHover() {
     hoverFrame = 0;
     if (!hoverPointer || life.signal.aborted) return;
@@ -923,7 +945,7 @@ export function installBitstreamControls(session: ReviewSession, canvases: Recor
         return { plane: predOpts.plane, rect: { x: intraRec.x, y: intraRec.y, width: intraRec.width, height: intraRec.height }, ...info };
       })() : null;
       const interDetail = wantsInterLayer() && interRec && loadedInter ? (() => {
-        const details = describeInterRecord(loadedInter.codec, interRec);
+        const details = describeInterRecord(loadedInter.codec, interRec, au => frame ? hoverReference(track.slot, frame, au) : frameLabel(au));
         return details.length ? { rect: { x: interRec.x, y: interRec.y, width: interRec.width, height: interRec.height }, details } : null;
       })() : null;
       const blockQuality = mode === 'quality' && frame?.confidence === 'exact'

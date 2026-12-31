@@ -184,6 +184,9 @@ export class DiagramStore {
     }
     this.layersDirty.delete(source);
   }
+  sourcePtsAt(source: string, au: number) {
+    return this.sources.get(source)?.get(au)?.value.sourcePtsUs;
+  }
   qualityTemporalAt(source: string, au: number): BlockTemporalHint | null {
     this.ensureLayers(source);
     return this.qualityTemporals.get(source)?.get(au) ?? null;

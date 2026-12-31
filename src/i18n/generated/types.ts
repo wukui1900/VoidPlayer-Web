@@ -358,9 +358,7 @@ export interface Sources {
   "analysis.frameSize": "帧大小";
   "analysis.frameTitleBase": "轨道 {slot} 上屏帧：会话 PTS {pts}（{ptsUs} µs）";
   "analysis.frameTitleDtsMissing": " · DTS序 —（解码 PTS 不在包表内，不猜测）";
-  "analysis.frameTitleDtsOrdinal": " · DTS序 #{ordinal}（解码顺序号）";
   "analysis.frameTitleProvisional": "（索引构建中，暂定）";
-  "analysis.frameTitlePtsRank": " · PTS序 #{rank}";
   "analysis.frameTitlePtsTotal": " / 共 {total} 帧";
   "analysis.frameTitleQuerying": " · 帧号查询中";
   "analysis.frameTitleRankPending": " · 帧号 —（{note}）";
@@ -1763,9 +1761,7 @@ export interface MessageParameters {
   "analysis.frameSize": {  };
   "analysis.frameTitleBase": { "pts": string | number; "ptsUs": string | number; "slot": string | number };
   "analysis.frameTitleDtsMissing": {  };
-  "analysis.frameTitleDtsOrdinal": { "ordinal": string | number };
   "analysis.frameTitleProvisional": {  };
-  "analysis.frameTitlePtsRank": { "rank": string | number };
   "analysis.frameTitlePtsTotal": { "total": string | number };
   "analysis.frameTitleQuerying": {  };
   "analysis.frameTitleRankPending": { "note": string | number };

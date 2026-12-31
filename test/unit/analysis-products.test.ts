@@ -1,3 +1,4 @@
+import { frameLabel } from '../../src/ui/analysis/frame-label.ts';
 import { overlayMode, projectVvcTrace, readVvcOverlay } from '../../shared/analysis/bitstream/vvc-overlay.ts';
 import { pictureCtuSize, drawCtuGrid } from '../../src/ui/analysis/picture-overlay/ctu-grid.ts';
 import { vvcDetail, type VvcBlock } from '../../shared/analysis/bitstream/vvc-blocks.ts';
@@ -561,9 +562,9 @@ test('Elecard prediction model derives exact intra directions, dual-tree chroma 
   const interFrame = readInterFrame({ ...hevcInterBase, payload: interBytes.buffer });
   const pu = interFrame.recordAt({ x: 4, y: 8 })!;
   assert.equal(interVisualCategory('hevc', pu), 'bi');
-  const lines = describeInterRecord('hevc', pu);
-  assert.ok(lines.some(s => s.includes('L0[0]→AU 0 (-0.25, 0)')));
-  assert.ok(lines.some(s => s.includes('L1[0]→AU 1 (+0.5, -1)')));
+  const lines = describeInterRecord('hevc', pu, au => frameLabel(au, [0,3][au]));
+  assert.ok(lines.some(s => s.includes('L0[0]→#0/0 (-0.25, 0)')));
+  assert.ok(lines.some(s => s.includes('L1[0]→#1/3 (+0.5, -1)')));
   assert.ok(lines.some(s => s === 'Merge #2'));
 });
 
@@ -647,6 +648,25 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
       ...b[15].flatMap(t => [-103, ...t]), ...b[16].flatMap(m => [-104, ...m])])]);
   const hash = slice!.prefixHash!;
   assert.deepEqual(unpackVvcTrace(words, hash, frame), { ...trace, source: 'VVdeC WASM' });
+  // Only the signalled MVD precision changes. The final motion field stays in sixteenths.
+  for (const [affine, modes] of [[0, ['1/4-pel', '1-pel', '4-pel', '1/2-pel']],
+    [1, ['1/4-pel', '1/16-pel', '1-pel']]] as const) {
+    const coded = words.slice(), cu = coded.indexOf(-102) + 1;
+    coded[cu+8] = 0;
+    coded[cu+9] = affine;
+    const baseline = projectVvcTrace(Int32Array.from([hash, ...coded]));
+    for (const [mode, expected] of modes.entries()) {
+      coded[cu+13] = (mode + 1) << 3;
+      const decoded = unpackVvcTrace(coded, hash, frame);
+      assert.equal(decoded.schema, 'vvc-ctu-1');
+      const block = decoded.blocks[0];
+      const detail = vvcDetail(block, { x: 1, y: 1 });
+      assert.equal(detail?.amvr, expected);
+      assert.equal(detail?.motion?.l0?.dx, -1/16);
+      assert.deepEqual(projectVvcTrace(Int32Array.from([hash, ...coded])), baseline);
+    }
+  }
+  assert.equal(vvcDetail(blocks[0], { x: 1, y: 1 })?.amvr, undefined);
   const input = Int32Array.from([hash, ...words]);
   const projected = projectVvcTrace(input);
   const preview = readVvcOverlay(projected, frame);

@@ -144,7 +144,7 @@ function strokeVectors(ctx: CanvasRenderingContext2D, plane: number) {
   ctx.strokeStyle = 'rgba(10,14,22,.8)';
   ctx.lineWidth = 3;
   ctx.stroke();
-  ctx.strokeStyle = plane === 5 ? '#ff0000' : '#0066ff';
+  ctx.strokeStyle = plane === 5 ? '#ff0000' : '#00ff00';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 }

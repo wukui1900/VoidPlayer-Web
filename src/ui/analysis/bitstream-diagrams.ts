@@ -1,3 +1,4 @@
+import { frameLabel, resolveFrameLabel } from './frame-label.ts';
 import type { ReviewSession } from '../../session.ts';
 import type { Slot } from '../../../shared/review/model.ts';
 import { AXIS_H, drawTimeAxis, drawHitRect, drawHitPoint, plotGeometry, formatAxis as formatTime } from './canvas.ts';
@@ -58,7 +59,7 @@ function drawContainerBar(ctx: CanvasRenderingContext2D, x: number, y: number, w
   ctx.stroke(); ctx.restore();
 }
 const seconds = (us: number) => `${(us / 1e6).toFixed(3)}s`;
-type CardPresentation = { size: boolean; types: boolean; header?: boolean };
+type CardPresentation = { size: boolean; types: boolean; header?: boolean; shownFrames?: Set<number> };
 type Point = { x: number; y: number; picture?: DiagramPicture; bucket?: DiagramBucket };
 export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSession, act: AnalysisAction, signal: AbortSignal, viewport: AnalysisViewport, options: { filter: NaluFilter; filterChanged(): void; hover(value: ChartHover | null, clientX?: number, clientY?: number): void; pinned(): boolean; layoutChanged?(): void; rendered?(): void; slotColor?(): string; avoid?(): DOMRect | undefined; inspectOverlay?(slot: Slot, options?: { filterDegraded?: boolean }): void; inspection(): { status: string; pending: boolean; percent: number; state: string; name: string } }) {
   host.innerHTML = `<div class="bitstream-diagram-head"><div class="bitstream-diagram-navigation"><strong></strong><output></output></div><div class="bitstream-diagram-legend"></div><div class="bitstream-diagram-actions" hidden></div></div><div class="bitstream-diagram-plot"><canvas tabindex="0" role="img" ></canvas><div class="bitstream-diagram-empty"><div class="bitstream-empty-copy"><strong role="status"></strong><span></span></div><button type="button" class="bitstream-empty-action"></button></div></div><output class="bitstream-diagram-detail" aria-live="polite"></output>`;
@@ -141,7 +142,8 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
   const sessionTime = (sourceUs: number) => sourceUs - (data?.firstPtsUs ?? 0) + (data?.offsetUs ?? 0);
   const inPlot = (x: number) => x >= geometry.left && x <= geometry.right;
   const drawSoon = () => { if (!raf && !host.hidden) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
-  function pointDetail(point: Point): string {
+  function pointDetail(point: Point, ids = new Map<number, string>()): string {
+    const id = (au: number) => ids.get(au) ?? frameLabel(au);
     if (point.picture) {
       const picture = point.picture, r = picture.references;
       if (mode === 'quality') {
@@ -152,11 +154,11 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
           : t(msg('analysis.qualityUnsupportedShort', '质量不可用'));
         const areaText = q?.degradedAreaRatio != null ? ` · ${t(msg('analysis.qualityDegradedArea', '劣化面积'))} ${(q.degradedAreaRatio * 100).toFixed(1)}%` : '';
         const worstText = q?.worstBlock ? ` · ${t(msg('analysis.qualityWorstBlock', '最差块'))} (${q.worstBlock.x},${q.worstBlock.y}) ${q.worstBlock.degradation.toFixed(1)} ${qualityCauseText(q.worstBlock.cause)}` : '';
-        return `AU ${picture.picture.au} · ${axisLabel()} ${seconds(pictureTime(picture))}${r ? ` · ${r.frameType}` : ''} · ${scoreText}${areaText}${worstText}`;
+        return `${id(picture.picture.au)} · ${axisLabel()} ${seconds(pictureTime(picture))}${r ? ` · ${r.frameType}` : ''} · ${scoreText}${areaText}${worstText}`;
       }
       const nalText = filteredNalus(picture).map(n => `${naluName(picture.codec, n.type)} ${n.size.toLocaleString()} B`).join(' · ');
-      const refText = r?.state === 'ready' ? r.edges.map(e => `L${e.list}→AU ${e.au}`).join(' · ') || '—' : t(msg('analysis.referenceMissing', '参考记录不可用'));
-      return `AU ${picture.picture.au} · ${axisLabel()} ${seconds(pictureTime(picture))} · ${r?.frameType ?? '—'}${r ? ` · POC ${r.poc}` : ''} · ${mode === 'references' ? refText : nalText}`;
+      const refText = r?.state === 'ready' ? r.edges.map(e => `L${e.list}→${id(e.au)}`).join(' · ') || '—' : t(msg('analysis.referenceMissing', '参考记录不可用'));
+      return `${id(picture.picture.au)} · ${axisLabel()} ${seconds(pictureTime(picture))} · ${r?.frameType ?? '—'} · ${mode === 'references' ? refText : nalText}`;
     }
     const b = point.bucket!;
     if (mode === 'quality') {
@@ -189,18 +191,44 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
     });
     if (point.picture) {
       const p = point.picture, r = p.references;
-      const order = row('Display —', 'Stream #' + p.picture.au);
-      order.className = 'analysis-card-frame';
-      order.cells[0].dataset.displayPts = String(sessionTime(p.sourcePtsUs));
-      order.cells[0].dataset.streamAu = String(p.picture.au);
-      const frame = row('QP ' + (p.qpMean?.toFixed(2) ?? '—'), r ? r.frameType + ' · POC ' + r.poc : '—');
-      frame.className = 'analysis-card-frame';
+      const shown = presentation.shownFrames?.has(p.picture.au);
+      if (!shown) {
+        presentation.shownFrames?.add(p.picture.au);
+        const order = row('Stream/Display', frameLabel(p.picture.au));
+        order.className = 'analysis-card-frame';
+        order.cells[1].dataset.displayPts = String(sessionTime(p.sourcePtsUs));
+        order.cells[1].dataset.streamAu = String(p.picture.au);
+      }
+      const qp = shown ? '' : 'QP ' + (p.qpMean?.toFixed(2) ?? '—');
       if (mode === 'references') {
+        const frame = row(r?.frameType ?? '—', qp);
+        frame.className = 'analysis-card-frame';
         const depth = document.createElement('span'); depth.className = 'analysis-card-depth';
         depth.textContent = layerLabel(p); depth.title = layerTitle(p); depth.dataset.layerSource = p.referenceLayer?.source ?? 'unknown';
         frame.cells[1].append(depth);
-        for (const list of [0, 1] as const) row(`L${list}`, r?.state === 'ready' ? r.edges.filter(e => e.list === list).map(e => `#${e.au}`).join(', ') || '—' : t(msg('analysis.referenceMissing', '参考记录不可用'))).dataset.list = String(list);
-      } else if (mode === 'quality') {
+        for (const list of [0, 1] as const) {
+          const line = row('L' + list, r?.state === 'ready' ? '—' : t(msg('analysis.referenceMissing', '参考记录不可用')));
+          line.dataset.list = String(list);
+          if (r?.state !== 'ready' || !slot) continue;
+          const cell = line.cells[1];
+          r.edges.filter(e => e.list === list).forEach(({ au }, i) => {
+            const time = session.bitstreamFrameTime(slot!, au);
+            const label = document.createElement('span');
+            label.textContent = frameLabel(au);
+            if (time != null) {
+              label.dataset.streamAu = String(au);
+              label.dataset.displayPts = String(time);
+            }
+            if (!i) cell.replaceChildren();
+            else cell.append(', ');
+            cell.append(label);
+          });
+        }
+        return table;
+      } else if (!shown) {
+        row(qp, r?.frameType ?? '—').className = 'analysis-card-frame';
+      }
+      if (mode === 'quality') {
         const q = p.quality, sq = p.streamingQuality;
         const score = qualityScoreOf(p), mos = qualityMosOf(p);
         if (q?.state === 'ready' && score !== null && mos !== null && q.factors) {
@@ -818,6 +846,18 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
       : mode === 'quality' ? t(msg('analysis.qualityLegend', '流式无参主观分 (0–100，含时域跌落惩罚) · 点击“最差帧”或开启“遮罩联动”查看劣化块'))
       : mode === 'references' ? t(msg('analysis.referenceLegend', '实线为选中帧参考的帧，虚线为引用选中帧的帧。颜色区分 L0 和 L1，活动列表不代表每个块都使用该参考帧。')) : t(msg('analysis.naluLegend', '横轴为时间 · 大小不含长度前缀 · 点击图例筛选，点击帧定位'));
     detail.title = detail.textContent;
+    if (picked?.picture && slot) {
+      const current = picked.picture;
+      const ids = new Map<number, string>();
+      const refs = mode === 'references' ? current.references?.edges ?? [] : [];
+      for (const au of new Set([current.picture.au, ...refs.map(e => e.au)])) {
+        resolveFrameLabel(session, slot, au, au === current.picture.au ? current.sourcePtsUs : undefined, label => {
+          if (chosenAu !== current.picture.au || !points.includes(picked)) return;
+          ids.set(au, label);
+          detail.title = detail.textContent = pointDetail(picked, ids);
+        });
+      }
+    }
     options.rendered?.();
   }
   const applyFilter = (button: HTMLButtonElement, solo: boolean) => {

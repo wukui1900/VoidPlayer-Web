@@ -20,7 +20,8 @@ export const predictionLabel = (mode: AnalysisBlock['mode'] | 'uni' | 'bi' | 'ib
 /** The drawer belongs to the transport popover. Build distributions only for its current, paused picture. */
 export function installFrameInspector(drawer: HTMLElement, refresh: () => void, highlight: (filter: BlockFilter | null) => void,
   requestInter: (slot: Slot, frame: ReadonlyAnalysisResult) => Promise<InterFrame> | undefined, signal: AbortSignal,
-  loadedIntra?: (slot: Slot, frame: ReadonlyAnalysisResult) => IntraFrame | undefined) {
+  loadedIntra: (slot: Slot, frame: ReadonlyAnalysisResult) => IntraFrame | undefined,
+  showFrameId: (slot: Slot, frame: ReadonlyAnalysisResult, target: HTMLElement, suffix: string) => void) {
   drawer.innerHTML = `
     <div class="bitstream-frame-head"><div class="bitstream-frame-track"><span data-track-label></span>
       <button id="bitstream-inspect-track" class="choice-trigger" type="button"></button></div><strong data-frame></strong></div>
@@ -180,11 +181,10 @@ export function installFrameInspector(drawer: HTMLElement, refresh: () => void, 
         t(msg('bitstream.pauseInspect', '暂停后检查当前帧')) : status(active) || t(msg('bitstream.noFrameBlocks', '当前帧暂无可用的块数据'));
       bins.replaceChildren(); return;
     }
-    const refs = frame.references;
-    title.textContent = [`AU ${frame.picture.au}`, refs?.frameType, refs && `POC ${refs.poc}`].filter(Boolean).join(' · ');
     const field = dimension;
     const signatureBins = [field, unit, filter?.key ?? '', document.documentElement.lang].join('/');
     if (drawn === signatureBins) return;
+    if (active) showFrameId(active, frame, title, frame.references ? ' · ' + frame.references.frameType : '');
     drawn = signatureBins;
     const number = new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 2});
     const labels = metricLabels(field);

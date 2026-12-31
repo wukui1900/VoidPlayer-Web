@@ -1571,21 +1571,9 @@
     "source": " · DTS序 —（解码 PTS 不在包表内，不猜测）",
     "params": {}
   },
-  "analysis.frameTitleDtsOrdinal": {
-    "source": " · DTS序 #{ordinal}（解码顺序号）",
-    "params": {
-      "ordinal": "string | number"
-    }
-  },
   "analysis.frameTitleProvisional": {
     "source": "（索引构建中，暂定）",
     "params": {}
-  },
-  "analysis.frameTitlePtsRank": {
-    "source": " · PTS序 #{rank}",
-    "params": {
-      "rank": "string | number"
-    }
   },
   "analysis.frameTitlePtsTotal": {
     "source": " / 共 {total} 帧",

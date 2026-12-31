@@ -1,3 +1,4 @@
+import { frameLabel } from './frame-label.ts';
 import type { InspectionState } from '../../../shared/analysis/metadata/inspection.ts';
 import type { AnalysisAxis, AnalysisDiagram, AnalysisRank } from '../../../shared/analysis/metadata/types.ts';
 import { msg, t } from '../../i18n.ts';
@@ -88,21 +89,14 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
       void lookup(slot,Number(pts),'pts')?.then(result => {
         if (signal.aborted || !cell.isConnected || cell.dataset.displayPts !== pts || cell.dataset.streamAu !== au ||
             !('rank' in result) || result.ordinal !== Number(au)) return;
-        const prefix = cell.tagName === 'TH' ? 'Display ' : '';
-        cell.textContent = prefix + (result.complete ? '#' : '~#') + result.rank;
+        if (result.complete) cell.textContent = frameLabel(result.ordinal, result.rank);
       });
     }
   }
-  function showTrackTime(element: HTMLElement, slot: Slot, timeUs: number | undefined, axis: AnalysisAxis) {
+  function showTrackTime(element: HTMLElement, timeUs: number | undefined, axis: AnalysisAxis) {
     element.dataset.hitTime = timeUs === undefined ? '' : String(timeUs);
     if (timeUs === undefined) { element.textContent = '—'; return; }
     element.textContent = formatAxis(timeUs) + ' · ' + axis.toUpperCase();
-    void lookup(slot,timeUs,axis)?.then(result => {
-      if (signal.aborted || !element.isConnected || !('rank' in result) || result.ordinal === null) return;
-      const index = axis === 'pts' ? result.rank : result.ordinal;
-      element.textContent = formatAxis(timeUs) + ' #' + (result.complete ? '' : '~') + index + ' ' + axis.toUpperCase();
-      if (!holdingCard()) card.position(pointerX ?? canvas.getBoundingClientRect().left + fracToPx(timeUs));
-    });
   }
   type CardGroup = 'overview' | `quality:${Slot}` | `nalu:${Slot}` | `references:${Slot}`;
   const individualLayer = document.createElement('div'); individualLayer.className = 'analysis-float-layer analysis-individual-layer';
@@ -309,6 +303,9 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
         }
         part.append(title, table); grid.append(part);
       }
+      const shownFrames = new Set<number>();
+      const primary = grid.querySelector<HTMLElement>('[data-stream-au]')?.dataset.streamAu;
+      if (primary) shownFrames.add(Number(primary));
       for (const mode of modes) {
         const entry = deepFor(mode, track.slot); if (!entry) continue;
         const part = document.createElement('section'); part.className = 'analysis-card-section'; part.dataset.diagram = mode; part.dataset.slot = track.slot;
@@ -316,7 +313,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
         title.textContent = mode === 'quality' ? t(msg('analysis.subjectiveQuality', '主观质量'))
           : mode === 'references' ? t(msg('analysis.referenceSection', '帧参考')) : 'NALU';
         const { element: contents, timeUs, timeRange } = entry.panel.details(trackHover(track.slot, hover, snapshot), {
-          size: activeDiagrams.has('nalu-size'), types: activeDiagrams.has('nalu-types'), header: false,
+          size: activeDiagrams.has('nalu-size'), types: activeDiagrams.has('nalu-types'), header: false, shownFrames,
         });
         if (timeUs !== undefined) hitTimeUs = timeUs;
         if (timeRange) hitTimeRange = timeRange;
@@ -328,7 +325,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
         time.classList.add('is-range');
         time.textContent = `${formatAxis(hitTimeRange.startUs)}–${formatAxis(hitTimeRange.endUs)} ${snapshot.axis.toUpperCase()}`;
       } else {
-        showTrackTime(time, track.slot, hitTimeUs, snapshot.axis);
+        showTrackTime(time, hitTimeUs, snapshot.axis);
       }
       cardEl.append(row);
       fillDisplay(row,track.slot);

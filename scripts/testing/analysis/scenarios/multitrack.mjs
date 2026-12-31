@@ -6,7 +6,8 @@ async function waitForTrackNumbers(page) {
   // Frame ranks are loaded asynchronously from the index, independently of AU decode order.
   await page.waitForFunction(() => {
     const times = [...document.querySelectorAll('.analysis-linked-card .analysis-card-track-time')];
-    return times.length === 2 && times.every(time => /^\d{2}:\d{2}\.\d{3} #\d+ PTS$/.test(time.textContent));
+    const ids = [...document.querySelectorAll('.analysis-linked-card .analysis-track-details')].map(row => row.querySelector('[data-stream-au]'));
+    return ids.length === 2 && ids.every(cell => /^#\d+\/\d+$/.test(cell?.textContent)) && times.length === 2 && times.every(time => /^\d{2}:\d{2}\.\d{3} · PTS$/.test(time.textContent));
   });
 }
 
@@ -89,12 +90,13 @@ const { page, artifact, call, stable, library } = context;
       for (const slot of ['A','B']) {
         const owned=page.locator(`.analysis-linked-card .analysis-track-details[data-slot="${slot}"]`);
         const time=owned.locator('.analysis-card-track-time');
-        assert.match(await time.innerText(),/^\d{2}:\d{2}\.\d{3} #\d+ PTS$/,'each track heading carries its matched frame timestamp and ordinal');
+        assert.match(await time.innerText(),/^\d{2}:\d{2}\.\d{3} · PTS$/,'each track heading carries its matched frame timestamp');
         const hitTime=+(await time.getAttribute('data-hit-time'));
         const trackTime=+(await page.locator(`.bitstream-diagrams[data-slot="${slot}"][data-diagram="references"] canvas`).getAttribute('data-hover-time'));
         assert.equal(hitTime,trackTime,'heading time follows the track match, not the pointer');
         assert.equal(await owned.locator('.analysis-card-section').count(),3);
-        assert.match(await owned.locator('[data-diagram="nalu-size"] .analysis-card-frame').first().innerText(),new RegExp('Stream #'+ownAus.find(c=>c.slot===slot).au+'(?:\\D|$)'));
+        const au = ownAus.find(c=>c.slot===slot).au;
+        assert.match(await owned.locator('[data-stream-au="'+au+'"]').first().innerText(), new RegExp('#'+au+'/[0-9]+'));
         assert.equal(await owned.locator('thead').count(),0,'one row heading identifies all scalar sections');
       }
 
@@ -110,7 +112,7 @@ const { page, artifact, call, stable, library } = context;
 
       await waitForTrackNumbers(page);
       for (const slot of ['A','B']) {
-        assert.match(await page.locator(`.analysis-linked-card .analysis-track-details[data-slot="${slot}"] .analysis-card-track-time`).innerText(),/^\d{2}:\d{2}\.\d{3} #\d+ PTS$/,'deep-only panels resolve timestamps and ordinals without the overview query');
+        assert.match(await page.locator(`.analysis-linked-card .analysis-track-details[data-slot="${slot}"] .analysis-card-track-time`).innerText(),/^\d{2}:\d{2}\.\d{3} · PTS$/,'deep-only panels resolve timestamps without the overview query');
       }
 
       const legendA=page.locator('.bitstream-diagrams[data-slot="A"][data-diagram="nalu-size"] [data-nalu-type="1"]');

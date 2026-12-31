@@ -321,7 +321,7 @@ const { page, artifact, phase, checkpoint, limitsDir, requests, rows, call, stab
         assert.doesNotMatch(overviewText, /NALU|推断层级|时间层级/);
         const naluCard = page.locator('.analysis-view-card[data-diagram="nalu"]');
         assert.equal(await naluCard.locator('table').count(), 1, 'paired NALU rows show their identical details only once');
-        assert.match(await naluCard.innerText(), /Display[\s\S]*Stream[\s\S]*QP[\s\S]*选中 NALU/);
+        assert.match(await naluCard.innerText(), /Stream\/Display[\s\S]*#\d+\/[\s\S]*QP[\s\S]*选中 NALU/);
         if (input === 'library') await page.screenshot({ path: artifact(`individual-cards-${fraction}.png`) });
       }
       // Single-view cards follow pointer Y continuously; changing the matched
@@ -533,7 +533,7 @@ const { page, artifact, phase, checkpoint, limitsDir, requests, rows, call, stab
         if (mode === 'bitrate') { assert.match(text, /展示负载率/); assert.doesNotMatch(text, /帧大小/); }
         else if (mode === 'size') { assert.match(text, /帧大小/); assert.doesNotMatch(text, /展示负载率/); }
         else {
-          assert.match(text, /Display[\s\S]*Stream[\s\S]*QP[\s\S]*选中 NALU/); assert.equal(await single.getAttribute('data-diagram'), 'nalu');
+          assert.match(text, /Stream\/Display[\s\S]*#\d+\/[\s\S]*QP[\s\S]*选中 NALU/); assert.equal(await single.getAttribute('data-diagram'), 'nalu');
           if (mode === 'nalu-types') { assert.match(text, /个/); assert.doesNotMatch(text, /KiB|类型|数量|大小/); }
           else { assert.match(text, /KiB/); assert.doesNotMatch(text, /类型|数量|大小/); }
         }
@@ -560,19 +560,14 @@ const { page, artifact, phase, checkpoint, limitsDir, requests, rows, call, stab
         assert.deepEqual(sections.map(part=>part.title), ['码流','NALU','帧参考']);
         assert.ok(sections.every(part=>Math.abs(part.rect.y-sections[0].rect.y)<1), 'the three sections sit alongside');
         assert.ok(Math.abs(sections[0].labelWidth-72)<1, 'stream metrics retain their label column');
-        const metadata = await card.locator('[data-kind="nalu"] .analysis-card-frame').evaluate(row => {
-          const cell = row.querySelector('td'), text = document.createRange(); text.selectNodeContents(cell);
-          return { layout:getComputedStyle(row).display, width:row.getBoundingClientRect().width, bodyWidth:row.parentElement.getBoundingClientRect().width, lines:text.getClientRects().length };
-        });
-        assert.equal(metadata.layout, 'flex', 'combined NALU uses the shared metadata layout');
-        assert.ok(Math.abs(metadata.width-metadata.bodyWidth)<1, 'frame metadata uses the complete section width');
-        assert.equal(metadata.lines, 1, 'frame metadata stays on one line when the full row has room');
+        assert.equal(await card.locator('[data-stream-au]:not([data-list] span)').count(), 1, 'linked views share one frame label');
+        assert.doesNotMatch(await card.innerText(), /POC/);
         assert.ok(sections[1].rect.x > sections[0].rect.x+sections[0].rect.width && sections[2].rect.x > sections[1].rect.x+sections[1].rect.width,'sections occupy distinct horizontal columns');
         assert.ok((await card.boundingBox()).height < 230,'the shared card stays short enough to compare without scrolling');
         assert.match(await card.locator('.analysis-stream-grid [data-metric="bitrate"] td').innerText(), /Mbps|—/);
         assert.equal(await card.locator('.analysis-card-columns').count(), 0, 'NALU cards omit redundant column headings');
         assert.equal(await card.locator('[data-kind="nalu"] .analysis-card-total td').count(), 2, 'NALU totals retain count and size columns');
-        assert.match(await card.innerText(), /Display[\s\S]*Stream[\s\S]*QP/);
+        assert.match(await card.innerText(), /Stream\/Display[\s\S]*#\d+\/[\s\S]*QP/);
         assert.match(await card.innerText(), mode === 'references' ? /≈\d[\s\S]*L0[\s\S]*L1/ : /选中 NALU[\s\S]*KiB/);
         const rect = await card.boundingBox(), viewport = page.viewportSize();
         assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= viewport.width && rect.y + rect.height <= viewport.height);

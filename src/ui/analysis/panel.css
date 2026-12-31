@@ -378,6 +378,7 @@
 }
 .analysis-linked-card table.fl-grid { width: 100%; table-layout: fixed; margin: 0; }
 .analysis-linked-card .analysis-card-label-col { width: 72px; }
+.analysis-linked-card .analysis-stream-grid tr[data-metric="display"] th { white-space: normal; overflow-wrap: anywhere; }
 .analysis-linked-card > .analysis-overview-grid .analysis-card-label-col { width: 174px; }
 .analysis-combined-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; align-items: stretch; margin-top: 5px; overflow: clip; }
 .analysis-combined-grid > .analysis-card-section { min-width: 0; }

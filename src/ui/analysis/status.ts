@@ -1,3 +1,4 @@
+import { frameLabel } from './frame-label.ts';
 import type { ReviewSession } from '../../session.ts';
 import type { Slot } from '../../../shared/review/model.ts';
 import { getLocale, t, msg } from '../../i18n.ts';
@@ -57,7 +58,7 @@ export function installAnalysisStatus(options: {
     // Invalidation clears the cache, so a replacement source cannot inherit it.
     return { frame: f ?? null, sessionPts, hit, displayed: f ? hit ?? cached : undefined };
   }
-  /** 同步渲染：只显示彩色槽位徽标 + 帧号（PTS序/解码序由切换决定），时间只进 tooltip。 */
+  /** 同步渲染：只显示彩色槽位徽标 + 帧号（编码序/显示序，输入按当前轴），时间只进 tooltip。 */
   function renderStatus() {
     if (editingNumber) return;
     const sig = [prefs.axis, ...options.tracks().map(t => {
@@ -118,10 +119,10 @@ export function installAnalysisStatus(options: {
       const previousWidth = numberWidths.get(entry.slot);
       const sameSource = previousWidth?.mediaId === entry.mediaId && previousWidth.sourceGen === entry.sourceGen;
       const maxFrame = Math.max(value ?? 0, (hit?.total ?? 1) - 1);
-      const chars = Math.max(sameSource ? previousWidth.chars : 4, String(maxFrame).length + 2);
+      const chars = Math.max(sameSource ? previousWidth.chars : 4, 2 * String(maxFrame).length + 3);
       numberWidths.set(entry.slot, { mediaId: entry.mediaId, sourceGen: entry.sourceGen, chars });
       wrap.style.setProperty('--frame-number-width', `${chars}ch`);
-      const text = displayed == null ? '…' : value == null ? '—' : `#${value}${displayed.complete ? '' : '~'}`;
+      const text = displayed == null ? '…' : value == null ? '—' : frameLabel(displayed.ordinal, displayed.complete ? displayed.rank : null);
       if (num.textContent !== text) num.textContent = text;
       num.setAttribute('aria-busy', String(sessionPts != null && !hit));
       num.disabled = value == null || !displayed?.complete;
@@ -163,9 +164,9 @@ export function installAnalysisStatus(options: {
       } else if (hit?.rank != null) {
         wrap.title = t(msg("analysis.frameTitleBase", "轨道 {slot} 上屏帧：会话 PTS {pts}（{ptsUs} µs）"), { slot: entry.slot, pts: formatAxis(sessionPts), ptsUs: sessionPts })
           + (f != null ? t(msg("analysis.frameTitleSourcePts", " · 源 PTS {sourcePtsUs} µs"), { sourcePtsUs: f.sourcePtsUs }) : '')
-          + t(msg("analysis.frameTitlePtsRank", " · PTS序 #{rank}"), { rank: hit.rank })
+          + ' · Stream/Display ' + text
           + (hit.total != null ? t(msg("analysis.frameTitlePtsTotal", " / 共 {total} 帧"), { total: hit.total }) : '')
-          + (hit.ordinal == null ? t(msg("analysis.frameTitleDtsMissing", " · DTS序 —（解码 PTS 不在包表内，不猜测）")) : t(msg("analysis.frameTitleDtsOrdinal", " · DTS序 #{ordinal}（解码顺序号）"), { ordinal: hit.ordinal }))
+          + (hit.ordinal == null ? t(msg("analysis.frameTitleDtsMissing", " · DTS序 —（解码 PTS 不在包表内，不猜测）")) : '')
           + (hit.complete ? '' : t(msg("analysis.frameTitleProvisional", "（索引构建中，暂定）")));
       } else {
         wrap.title = t(msg("analysis.frameTitleBase", "轨道 {slot} 上屏帧：会话 PTS {pts}（{ptsUs} µs）"), { slot: entry.slot, pts: formatAxis(sessionPts), ptsUs: sessionPts })
@@ -173,7 +174,7 @@ export function installAnalysisStatus(options: {
           + (hit?.note ? t(msg("analysis.frameTitleRankPending", " · 帧号 —（{note}）"), { note: hit.note }) : t(msg("analysis.frameTitleQuerying", " · 帧号查询中")));
       }
       items.push(wrap);
-      summary.push(sessionPts == null || value == null ? `${entry.slot} —` : `${entry.slot} #${value}`);
+      summary.push(sessionPts == null || value == null ? `${entry.slot} —` : `${entry.slot} ${text}`);
       if (sessionPts != null && !hit) fetchRank(entry.slot, sessionPts);
     }
     // Retain the buttons across frame updates: replacing them restarts hover

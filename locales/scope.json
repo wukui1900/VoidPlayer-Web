@@ -26,6 +26,7 @@
     "src/ui/analysis/filter-gestures.ts",
     "src/ui/analysis/geometry.ts",
     "src/ui/analysis/gestures.ts",
+    "src/ui/analysis/frame-label.ts",
     "src/ui/analysis/hover-cards.ts",
     "src/ui/analysis/inspection-state.ts",
     "src/ui/analysis/lazy-panel.ts",

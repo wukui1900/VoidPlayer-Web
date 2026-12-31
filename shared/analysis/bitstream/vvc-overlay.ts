@@ -26,7 +26,7 @@ export function projectVvcTrace(input: Int32Array) {
     const x = input[i], y = input[i + 1], w = input[i + 2], h = input[i + 3];
     const qp = input[i + 4], pred = input[i + 6], skip = input[i + 7];
     const translation = !input[i + 9] && input[i + 10] < 0;
-    let special = !!input[i + 13];
+    let special = !!(input[i + 13] & 7);
     i += 14;
     while (i < input.length && input[i] !== -1) i++;
     i++;
