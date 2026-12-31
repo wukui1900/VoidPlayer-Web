@@ -27,7 +27,8 @@ static void vpTrace(Picture* pic)
       const auto& y = cu.Y();
       printf("CU %d %d %d %d %d %d %d %d %d %d %d %d %d %d ", int(y.x), int(y.y), int(y.width), int(y.height),
              cu.qp, cu.qtDepth, int(cu.predMode()), cu.skip(), cu.mergeFlag(), cu.affineFlag() ? int(cu.affineType()) + 1 : 0,
-             cu.geoFlag() ? int(cu.geoSplitDir) : -1, cu.ciipFlag(), cu.dmvrCondition(), int(cu.mipFlag()) | (int(cu.lfnstIdx()) << 1) | (cu.predMode() == MODE_INTER && !cu.mergeFlag() ? (int(cu.imv()) + 1) << 3 : 0));
+             cu.geoFlag() ? int(cu.geoSplitDir) : -1, cu.ciipFlag(), cu.dmvrCondition(), int(cu.mipFlag()) | (int(cu.lfnstIdx()) << 1) | (cu.predMode() == MODE_INTER && !cu.mergeFlag() ? (int(cu.imv()) + 1) << 3 : 0) |
+             (cu.predMode() == MODE_INTER && cu.mergeFlag() ? (cu.mergeType() == MRG_TYPE_SUBPU_ATMVP ? 64 : cu.mmvdFlag() ? 128 : 0) : 0));
       for (unsigned d = 0; d < cu.depth; ++d) printf("%d", int((cu.vpSplits >> (4*d)) & 15));
       puts(".");
       for (auto& tu : TUTraverser(&cu.firstTU, cu.lastTU->next)) {

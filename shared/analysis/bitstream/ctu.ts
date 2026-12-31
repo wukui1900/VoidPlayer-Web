@@ -115,8 +115,9 @@ export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: Rea
       alf.push(take(4));
     } else if (tag === -102) {
       const fields = take(14);
-      // The last tool word packs MIP in bit 0 and lfnstIdx in bits 1–2. Higher bits hold imv + 1 (0 = unavailable).
-      const lfnst = (fields[13] >> 1) & 3, precision = fields[13] >>> 3;
+      // The last tool word packs MIP in bit 0 and lfnstIdx in bits 1–2. Bits 3–5 hold imv + 1, bits 6–7 the merge tool.
+      const lfnst = (fields[13] >> 1) & 3, precision = (fields[13] >>> 3) & 7, tool = fields[13] >>> 6;
+      if (tool && precision) throw Error('Invalid VVdeC motion tools');
       fields[13] &= 1;
       let path = '';
       while (words[cursor] !== -1) {
@@ -124,7 +125,7 @@ export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: Rea
         path += words[cursor++];
       }
       cursor++;
-      blocks.push([...fields, path, [], [], ...(precision ? [lfnst, precision - 1] : lfnst ? [lfnst] : [])] as unknown as VvcData['blocks'][number]);
+      blocks.push([...fields, path, [], [], ...(tool ? [lfnst, null, tool] : precision ? [lfnst, precision - 1] : lfnst ? [lfnst] : [])] as unknown as VvcData['blocks'][number]);
     } else if (tag === -103) {
       blocks[blocks.length - 1][15].push(take(6) as VvcData['blocks'][number][15][number]);
     } else if (tag === -104) {

@@ -182,14 +182,14 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     resize(sidebar.offsetWidth + (e.key === 'ArrowLeft' ? 16 : -16));
   };
 
-  const categories = ['General', 'Size', 'PU', 'TU', 'MV', 'SAO', 'ALF'] as const;
+  const categories = ['General', 'Size', 'PU', 'TU', 'SAO', 'ALF'] as const;
   type Category = typeof categories[number];
   const sections = new Map<Category, HTMLElement>();
   function group(category: Category, values: object, title = '') {
     const rows = document.createElement('dl');
     for (const [key, value] of Object.entries(values)) {
       if (value == null || value === false || value === '' || value === '—' || value === 'off' || value === 'OFF') continue;
-      if ((value === 0 || value === '0' || value === '0.00') && !['General','Size','MV'].includes(category)
+      if ((value === 0 || value === '0' || value === '0.00') && !['General','Size'].includes(category)
           && !/idx|index|mode|ref|selector|selection|qp|depth|filter|gpm/i.test(key)) continue;
       const term = document.createElement('dt'), cell = document.createElement('dd');
       term.textContent = key;
@@ -354,14 +354,18 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       ctx.lineWidth = 2/scale;
       ctx.strokeRect(tu.x, tu.y, tu.width, tu.height);
       if (motion) {
+        const multi = row && row[16].length > 1;
+        const direction = motion.l0 && motion.l1 ? 'L0 + L1' : motion.l0 ? 'L0' : 'L1';
+        group('PU', { MV: direction, AMVR: amvr }, multi ? 'MV · 4×4' : 'MV · CU');
         const location = 'MV · 4×4  (' + motion.x + ', ' + motion.y + ')';
         ctx.strokeStyle = '#ff9940';
         ctx.strokeRect(motion.x, motion.y, 4, 4);
         for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
-          group('MV', { AMVR: i && motion.l0 ? undefined : amvr,
+          group('PU', { 'Ref POC': String(mv.poc),
             '↗ 4×4': '(' + (motion.x + mv.dx) + ', ' + (motion.y + mv.dy) + ')',
             MV: '(' + mv.dx * 16 + ', ' + mv.dy * 16 + ') / 16', Δ: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
-          arrow(mv.dx, mv.dy, i ? '#00ff00' : '#ff0000', b);
+          if (plane !== i+5) arrow(mv.dx, mv.dy, i ? '#00ff00' : '#ff0000',
+            multi ? { ...motion, width: 4, height: 4 } : b);
         }
       }
     }
@@ -404,7 +408,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         const ref = document.createElement('span');
         ref.textContent = frameLabel(mv.au);
         resolveId?.(mv.au, label => ref.textContent = label);
-        group('MV', {
+        group('PU', {
           Ref: ref, MV: '(' + mv.x + ', ' + mv.y + ') / ' + mv.denominator,
           Δ: '(' + dx + ', ' + dy + ') px', '|MV|': Math.hypot(dx, dy).toFixed(2) + ' px',
         }, 'L' + i + '[' + mv.index + ']');
@@ -417,16 +421,20 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       const list = document.createElement('details'), title = document.createElement('summary');
       title.textContent = 'MV · 4×4 · ' + row[16].length;
       list.append(title);
+      const position = (index: number) => {
+        const cols = row[2] / 4;
+        return '(' + (row[0] + 4*(index%cols)) + ', ' + (row[1] + 4*Math.floor(index/cols)) + ')';
+      };
       let cell = 0;
       for (const run of row[16]) {
         const line = document.createElement('div');
         const refs = [1,5].filter(k => run[k] >= 0).map(k =>
-          'L' + (k === 1 ? 0 : 1) + '[' + run[k] + '] (' + run[k+2] + ', ' + run[k+3] + ') / 16');
-        line.textContent = '#' + cell + ' × ' + run[0] + ' · ' + refs.join(' / ');
+          'L' + (k === 1 ? 0 : 1) + '[' + run[k] + '] POC ' + run[k+1] + ' (' + run[k+2] + ', ' + run[k+3] + ') / 16');
+        line.textContent = position(cell) + (run[0] > 1 ? ' → ' + position(cell+run[0]-1) + ' × ' + run[0] : '') + ' · ' + refs.join(' / ');
         list.append(line);
         cell += run[0];
       }
-      sections.get('MV')?.append(list);
+      sections.get('PU')?.append(list);
     }
     const cell = ctu && trace?.cells[ctu.address];
     if (cell) {

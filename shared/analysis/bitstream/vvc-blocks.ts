@@ -6,7 +6,7 @@ type MotionRun = [count: number, ref0: number, poc0: number, x0: number, y0: num
   ref1: number, poc1: number, x1: number, y1: number];
 export type VvcBlock = [x: number, y: number, w: number, h: number, qp: number, qt: number,
   prediction: number, skip: number, merge: number, affine: number, gpm: number, ciip: number,
-  dmvr: number, mip: number, splits: string, transforms: Transform[], runs: MotionRun[], lfnst?: number, imv?: number];
+  dmvr: number, mip: number, splits: string, transforms: Transform[], runs: MotionRun[], lfnst?: number, imv?: number | null, mergeTool?: 1 | 2];
 
 export interface VvcData {
   blocks: VvcBlock[];
@@ -49,6 +49,8 @@ export function validateVvc(data: VvcData, frame: ReadonlyAnalysisResult, size: 
   for (const row of data.blocks) {
     if (!Array.isArray(row) || (row.length !== 17 &&
         !(row.length === 18 && [1,2].includes(row[17]!)) &&
+        !(row.length === 20 && row[6] === 0 && row[8] === 1 && row[17] === 0 &&
+          row[18] === null && (row[19] === 1 || row[19] === 2)) &&
         !(row.length === 19 && row[6] === 0 && !row[8] && row[17] === 0 &&
           (row[9] ? [0,1,2] : [0,1,2,3]).includes(row[18]!))) || !integers(row.slice(0, 14), 14)) throw Error('VVC CU');
     const [x, y, w, h, qp, qt, pred, skip, merge, affine, gpm, ciip, dmvr, mip, , tus, runs] = row;
@@ -99,10 +101,11 @@ export function vvcDetail(block: VvcBlock, point: { x: number; y: number }) {
     point.x >= a && point.x < a+c && point.y >= b && point.y < b+d)!;
   return {
     split: ['CTU', ...Array.from(path, s => splitNames[+s])].join(' → '), mttDepth: path.length-qt, lfnst: block[17] || undefined,
-    amvr: block[18] === undefined ? undefined : (affine
+    SbTMVP: block[19] === 1, MMVD: block[19] === 2,
+    amvr: block[18] == null ? undefined : (affine
       ? ['1/4-pel', '1/16-pel', '1-pel']
       : ['1/4-pel', '1-pel', '4-pel', '1/2-pel'])[block[18]],
-    mode: ['Inter', 'Intra', 'IBC'][pred], skip, merge, affine: ['—', '4p', '6p'][affine], gpm: gpm < 0 ? null : gpm, ciip, dmvr, mip,
+    mode: ['Inter', 'Intra', 'IBC'][pred], skip, merge, affine: block[19] === 1 ? '—' : ['—', '4p', '6p'][affine], gpm: gpm < 0 ? null : gpm, ciip, dmvr, mip,
     tu: { x: tx, y: ty, width, height, cbf, mts }, motion: mv ? { x: x+4*col, y: y+4*row, l0: ref(1), l1: ref(5) } : null,
   };
 }

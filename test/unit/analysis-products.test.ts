@@ -676,8 +676,26 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   assert.throws(() => readVvcOverlay(projected, { ...frame, height: 64 }));
   const ordinary = input.slice();
   ordinary[ordinary.indexOf(-102) + 10] = 0;
-  const vectors = readVvcOverlay(projectVvcTrace(ordinary), frame);
-  assert.deepEqual(Array.from(vectors.words.slice(11, 20)), [0, -1, 3, 0, -8, 0, 1, 2, -7]);
+  assert.deepEqual(projectVvcTrace(ordinary), projected, 'multi-run motion stays in the inspector');
+  const start = ordinary.indexOf(-104);
+  const pair = Int32Array.from([...ordinary.slice(0,start), -104,32,0,11,-1,3,0,15,2,-7,...ordinary.slice(start+20)]);
+  const vectors = readVvcOverlay(projectVvcTrace(pair), frame);
+  const cuStart = pair.indexOf(-102)+1;
+  for (const [offset, value] of [[7,1],[9,1],[10,0],[11,1],[12,1],[13,64],[13,128]]) {
+    const special = pair.slice();
+    special[cuStart+offset] = value;
+    assert.equal(projectVvcTrace(special)[10], 0);
+    if (offset === 13) {
+      const decoded = unpackVvcTrace(special.slice(1), hash, frame);
+      assert.equal(decoded.schema, 'vvc-ctu-1');
+      const detail = vvcDetail(decoded.blocks[0], {x:0,y:0});
+      assert.equal(detail?.SbTMVP, value === 64);
+      assert.equal(detail?.MMVD, value === 128);
+      assert.equal(detail?.amvr, undefined);
+    }
+  }
+
+  assert.deepEqual(Array.from(vectors.words.slice(11, 17)), [0, -1, 3, 1, 2, -7]);
   const { analyzeVvc, prepareVvcPreview } = await import('../../src/analysis/bitstream/vvdec.ts');
   const original = Object.getOwnPropertyDescriptor(globalThis, 'location'), fetchBefore = globalThis.fetch;
   const base = 'http://localhost', media = base + '/api/media/' + 'a'.repeat(24), version = '?v=' + 'b'.repeat(24);
@@ -721,14 +739,41 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   assert.throws(() => unpackVvcTrace(words, hash + 1, frame));
   const lines: number[][] = [];
   const ctx = new Proxy({}, { get: (_, key) => key === 'lineTo' ? (...args: number[]) => lines.push(args) : () => {} });
-  for (const plane of [5,6]) drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
-    { size:32, plane, grid:false, trace:parsed }, (x,y) => ({x,y}));
-  // The first CU has two distinct L0 vectors and one L1. The tip is unscaled.
-  for (const [dx,dy] of [[-1,3],[-8,0],[2,-7]]) {
-    const tip = lines.findIndex(([x,y]) => x === 8+dx/16 && y === 16+dy/16);
-    assert.ok(tip >= 0);
-    assert.ok(Math.hypot(lines[tip+1][0]-lines[tip][0], lines[tip+1][1]-lines[tip][1]) > 3);
+  for (const list of [0, 1]) {
+    const uni = pair.slice();
+    uni.set([-1,0,0,0], start + (list ? 2 : 6));
+    const single = readVvcOverlay(projectVvcTrace(uni), frame);
+    assert.equal(overlayMode(single, 0), 'uni');
+    assert.equal(single.words[10], 1);
+    const trace = unpackVvcTrace(uni.slice(1), hash, frame);
+    for (const layer of [{preview:single}, {trace}]) for (const plane of [5,6]) {
+      lines.length = 0;
+      drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
+        { size:32, plane, grid:false, translationOnly:true, ...layer }, (x,y) => ({x,y}));
+      assert.equal(lines.length, plane === list+5 ? 3 : 0);
+    }
   }
+  const full = unpackVvcTrace(pair.slice(1), hash, frame);
+  for (const layer of [{trace:parsed}, {preview}, {trace:full}, {preview:vectors}]) {
+    lines.length = 0;
+    for (const plane of [5,6]) drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
+      { size:32, plane, grid:false, translationOnly:true, ...layer }, (x,y) => ({x,y}));
+    if (layer.trace === parsed || layer.preview === preview) {
+      assert.equal(lines.length, 0);
+      continue;
+    }
+    assert.equal(lines.length, 6);
+    for (const [dx,dy] of [[-1,3],[2,-7]]) {
+      const tip = lines.findIndex(([x,y]) => x === 8+dx/16 && y === 16+dy/16);
+      assert.ok(tip >= 0);
+      assert.ok(Math.hypot(lines[tip+1][0]-lines[tip][0], lines[tip+1][1]-lines[tip][1]) > 3);
+    }
+  }
+  lines.length = 0;
+  drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
+    { size:32, plane:5, grid:false, trace:parsed }, (x,y) => ({x,y}));
+  assert.deepEqual(lines[0], [2-1/16, 2+3/16]);
+  assert.deepEqual(lines[16*3], [2-8/16, 18]);
   const above = vvcDetail(blocks[0], { x: 15.9, y: 15.9 });
   assert.equal(above?.split, 'CTU → BT-V');
   assert.equal(above?.tu.cbf, 1);

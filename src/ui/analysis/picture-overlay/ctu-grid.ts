@@ -1,4 +1,4 @@
-import type { VvcOverlay } from '../../../../shared/analysis/bitstream/vvc-overlay.ts';
+import { uniformTranslation, type VvcOverlay } from '../../../../shared/analysis/bitstream/vvc-overlay.ts';
 import type { ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
 import type { SaoTrace } from '../../../../shared/analysis/bitstream/ctu.ts';
@@ -35,13 +35,14 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
   if (preview && (plane === 5 || plane === 6)) {
     const words = preview.words;
     ctx.beginPath();
-    const seen = new Set<number>();
     for (const [key, i] of preview.offsets) {
+      const count = words[i+4], mode = words[i+3];
+      if (mode === 2 && count === 1) {
+        if (words[i+5] !== plane-5) continue;
+      } else if (mode !== 3 || count !== 2 || words[i+5] !== 0 || words[i+8] !== 1) continue;
       const cx = key % width + (words[i + 1] >> 8) / 2, cy = Math.floor(key / width) + (words[i + 1] & 255) / 2;
-      seen.clear();
-      for (let j = i + 5, end = j + words[i + 4] * 3; j < end; j += 3) {
-        if (words[j] === plane - 5) vector(ctx, project, seen, cx, cy, words[j + 1], words[j + 2], plane);
-      }
+      const j = i + 5 + (count === 1 ? 0 : (plane - 5) * 3);
+      vector(ctx, project, cx, cy, words[j+1], words[j+2], plane);
     }
     strokeVectors(ctx, plane);
   } else if (trace?.schema === 'vvc-ctu-1' && plane >= 4 && plane <= 7) drawVvc(ctx, trace, plane, project, only, translationOnly);
@@ -93,7 +94,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
   };
   ctx.lineWidth = 1.5;
   if (plane === 5 || plane === 6) ctx.beginPath();
-  for (const [x, y, w, h, , qt, , , , affine, gpm, , , , path, tus, runs] of trace.blocks) {
+  for (const [x, y, w, h, , qt, pred, skip, , affine, gpm, ciip, dmvr, , path, tus, runs, , , mergeTool] of trace.blocks) {
     if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
     if (plane === 4) {
       for (const [tx, ty, tw, th, cbf] of tus) {
@@ -107,23 +108,27 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
-      if (!runs.length || (translationOnly && (affine || gpm >= 0))) continue;
-      const seen = new Set<number>();
-      const cx = x+w/2, cy = y+h/2;
+      if (!runs.length || (translationOnly && !uniformTranslation(pred, skip, affine, gpm, ciip, dmvr, mergeTool ?? 0,
+        runs.length))) continue;
+      // The inspector can show the sampled field. Raster runs may wrap rows.
+      let cell = 0;
       for (const run of runs) {
-        if (run[k] < 0) continue;
-        vector(ctx, project, seen, cx, cy, run[k+2], run[k+3], plane);
+        const end = cell + run[0];
+        if (run[k] >= 0) {
+          if (runs.length === 1) vector(ctx, project, x+w/2, y+h/2, run[k+2], run[k+3], plane);
+          else for (; cell < end; cell++) {
+            vector(ctx, project, x+4*(cell%(w/4))+2, y+4*Math.floor(cell/(w/4))+2, run[k+2], run[k+3], plane);
+          }
+        }
+        cell = end;
       }
     }
   }
   if (plane === 5 || plane === 6) strokeVectors(ctx, plane);
 }
 
-function vector(ctx: CanvasRenderingContext2D, project: Project, seen: Set<number>, cx: number, cy: number,
+function vector(ctx: CanvasRenderingContext2D, project: Project, cx: number, cy: number,
   vx: number, vy: number, plane: number) {
-  const id = vx*1048576 + vy;
-  if (seen.has(id)) return;
-  seen.add(id);
   const a = project(cx, cy), b = project(cx + vx/16, cy + vy/16);
   const dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx, dy);
   if (!len) {

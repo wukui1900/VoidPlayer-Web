@@ -11,6 +11,13 @@ export function overlayMode(overlay: VvcOverlay, key: number) {
   return modes[overlay.words[overlay.offsets.get(key)! + 3]];
 }
 
+// Only a uniform translational motion field can be anchored at the CU center.
+export function uniformTranslation(pred: number, skip: number, affine: number, gpm: number, ciip: number,
+  dmvr: number, mergeTool: number, runs: number) {
+  return pred === 0 && !skip && !affine && gpm < 0 && !ciip && !dmvr && !mergeTool &&
+    runs === 1;
+}
+
 // Header: hash, format, POC, width, height, CTU. Each CU stores its pixel index,
 // dimensions, QP, mode, and a count of (list, dx, dy) triples in 1/16 pel.
 export function projectVvcTrace(input: Int32Array) {
@@ -25,7 +32,8 @@ export function projectVvcTrace(input: Int32Array) {
     if (tag !== -102) throw Error('Invalid CU');
     const x = input[i], y = input[i + 1], w = input[i + 2], h = input[i + 3];
     const qp = input[i + 4], pred = input[i + 6], skip = input[i + 7];
-    const translation = !input[i + 9] && input[i + 10] < 0;
+    const affine = input[i + 9], gpm = input[i + 10], ciip = input[i + 11], dmvr = input[i + 12];
+    const mergeTool = input[i + 13] >>> 6;
     let special = !!(input[i + 13] & 7);
     i += 14;
     while (i < input.length && input[i] !== -1) i++;
@@ -40,17 +48,20 @@ export function projectVvcTrace(input: Int32Array) {
     out[pos++] = qp;
     pos += 2;
     let center = Math.floor(h / 8) * (w / 4) + Math.floor(w / 8);
+    const first = i;
     let bi = false;
     while (input[i] === -104) {
       if (center >= 0 && (center -= input[i + 1]) < 0) bi = input[i + 2] >= 0 && input[i + 6] >= 0;
-      if (translation) for (let list = 0; list < 2; list++) {
-        const k = i + 2 + list * 4;
+      i += 10;
+    }
+    if (uniformTranslation(pred, skip, affine, gpm, ciip, dmvr, mergeTool, (i-first)/10)) {
+      for (let list = 0; list < 2; list++) {
+        const k = first + 2 + list * 4;
         if (input[k] < 0) continue;
         out[pos++] = list;
         out[pos++] = input[k + 2];
         out[pos++] = input[k + 3];
       }
-      i += 10;
     }
     out[begin + 3] = skip ? 4 : pred === 2 ? 5 : pred === 1 ? Number(special) : bi ? 3 : 2;
     out[begin + 4] = (pos - begin - 5) / 3;

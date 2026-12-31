@@ -76,7 +76,9 @@ def export(source, au, directory):
             block = [*map(int, fields[:13]), tools & 1, fields[-1].rstrip('.'), [], []]
             if tools >> 1:
                 block.append((tools >> 1) & 3)
-            if tools >> 3:
+            if tools >> 6:
+                block.extend([None, tools >> 6])
+            elif tools >> 3:
                 block.append((tools >> 3) - 1)
             blocks.append(block)
         elif kind in ('TU', 'MV'):
