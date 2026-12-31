@@ -36,6 +36,10 @@ static void vpTrace(Picture* pic)
         if (r.valid()) printf("TU %d %d %d %d %d %d\n", int(r.x), int(r.y), int(r.width), int(r.height), int(tu.cbf), int(tu.mtsIdx(0)));
       }
       if (cu.predMode() != MODE_INTER) continue;
+      // DMVR updates the sampled motion field, but cu.mv retains the merge pair.
+      if (cu.dmvrCondition()) {
+        printf("BASE %d %d %d %d\n", cu.mv[0][0].getHor(), cu.mv[0][0].getVer(), cu.mv[1][0].getHor(), cu.mv[1][0].getVer());
+      }
       // Runs count consecutive luma 4x4 cells within this CU, in raster order.
       const MotionInfo* last = nullptr;
       unsigned run = 0;

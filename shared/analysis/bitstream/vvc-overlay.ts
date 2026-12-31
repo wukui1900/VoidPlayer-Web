@@ -32,7 +32,7 @@ export function projectVvcTrace(input: Int32Array) {
     if (tag !== -102) throw Error('Invalid CU');
     const x = input[i], y = input[i + 1], w = input[i + 2], h = input[i + 3];
     const qp = input[i + 4], pred = input[i + 6], skip = input[i + 7];
-    const affine = input[i + 9], gpm = input[i + 10], ciip = input[i + 11], dmvr = input[i + 12];
+    const merge = input[i + 8], affine = input[i + 9], gpm = input[i + 10], ciip = input[i + 11], dmvr = input[i + 12];
     const mergeTool = input[i + 13] >>> 6;
     let special = !!(input[i + 13] & 7);
     i += 14;
@@ -48,13 +48,25 @@ export function projectVvcTrace(input: Int32Array) {
     out[pos++] = qp;
     pos += 2;
     let center = Math.floor(h / 8) * (w / 4) + Math.floor(w / 8);
+    const base = input[i] === -105 ? i + 1 : 0;
+    if (base) {
+      if (!dmvr || pred || !merge || affine || gpm >= 0 || ciip || mergeTool || i+5 > input.length)
+        throw Error('Invalid DMVR base');
+      i += 5;
+    }
     const first = i;
     let bi = false;
     while (input[i] === -104) {
       if (center >= 0 && (center -= input[i + 1]) < 0) bi = input[i + 2] >= 0 && input[i + 6] >= 0;
       i += 10;
     }
-    if (uniformTranslation(pred, affine, gpm, ciip, dmvr, mergeTool, (i-first)/10)) {
+    if (base) {
+      for (let list = 0; list < 2; list++) {
+        out[pos++] = list;
+        out[pos++] = input[base + list*2];
+        out[pos++] = input[base + list*2 + 1];
+      }
+    } else if (uniformTranslation(pred, affine, gpm, ciip, dmvr, mergeTool, (i-first)/10)) {
       for (let list = 0; list < 2; list++) {
         const k = first + 2 + list * 4;
         if (input[k] < 0) continue;

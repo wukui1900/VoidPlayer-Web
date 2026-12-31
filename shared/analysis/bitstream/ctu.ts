@@ -128,6 +128,10 @@ export function unpackVvcTrace(words: Int32Array, prefixHash: number, frame: Rea
       blocks.push([...fields, path, [], [], ...(tool ? [lfnst, null, tool] : precision ? [lfnst, precision - 1] : lfnst ? [lfnst] : [])] as unknown as VvcData['blocks'][number]);
     } else if (tag === -103) {
       blocks[blocks.length - 1][15].push(take(6) as VvcData['blocks'][number][15][number]);
+    } else if (tag === -105) {
+      const block = blocks[blocks.length - 1];
+      if (!block || block.length !== 17 || !block[12]) throw Error('Invalid DMVR base');
+      block.push(0, null, null, take(4) as [number, number, number, number]);
     } else if (tag === -104) {
       blocks[blocks.length - 1][16].push(take(9) as VvcData['blocks'][number][16][number]);
     } else throw Error('VVdeC record');

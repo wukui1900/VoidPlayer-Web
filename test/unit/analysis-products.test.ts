@@ -757,6 +757,27 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
       assert.equal(lines.length, list === 2 || plane === list+5 ? 3 : 0);
     }
   }
+  // DMVR refines each sub-block independently. Draw only the original merge pair.
+  for (const skip of [false, true]) {
+    const coded = Int32Array.from([...ordinary.slice(0,start), -105, -4,-2, 8,4, ...ordinary.slice(start)]);
+    coded[cuStart+7] = Number(skip);
+    coded[cuStart+12] = 1;
+    coded.set([0,15,4,6], start+5+6);
+    const picture = structuredClone(frame);
+    if (skip) picture.blocks[0].mode = 'skip';
+    const preview = readVvcOverlay(projectVvcTrace(coded), picture);
+    const trace = unpackVvcTrace(coded.slice(1), hash, picture);
+    assert.equal(trace.schema, 'vvc-ctu-1');
+    assert.equal(vvcDetail(trace.blocks[0], {x:0,y:0})?.motion?.l0?.dx, -1/16);
+    for (const layer of [{preview}, {trace}]) {
+      lines.length = 0;
+      for (const plane of [5,6]) drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
+        { size:32, plane, grid:false, translationOnly:true, ...layer }, (x,y) => ({x,y}));
+      assert.equal(lines.length, 6);
+      assert.deepEqual(lines[0], [8-4/16,16-2/16]);
+      assert.deepEqual(lines[3], [8+8/16,16+4/16]);
+    }
+  }
   const full = unpackVvcTrace(pair.slice(1), hash, frame);
   for (const layer of [{trace:parsed}, {preview}, {trace:full}, {preview:vectors}]) {
     lines.length = 0;

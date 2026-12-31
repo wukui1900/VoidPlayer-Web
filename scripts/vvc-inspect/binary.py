@@ -12,16 +12,16 @@ static void vpTrace(Picture* pic)
     for (int word : {int(values)...}) vpWord(word);
   };''')
 source = source[source.index('  CodingStructure&'):]
-# Stream tags -100..-104. Split sequences end in -1.
+# Stream tags -100..-105. Split sequences end in -1.
 def replace(m):
     fmt, args = m.groups()
     if not args:
         return 'emitWords(' + ', '.join(fmt.split()) + ');'
-    tag = next((i for i, name in enumerate(['FRAME', 'CTU', 'CU', 'TU', 'MV']) if fmt.startswith(name)), None)
+    tag = next((i for i, name in enumerate(['FRAME', 'CTU', 'CU', 'TU', 'MV', 'BASE']) if fmt.startswith(name)), None)
     literal = fmt.split('%')[0].strip()
     prefix = str(-100 - tag) if tag is not None else literal
     if prefix:
-        assert int(prefix) in (-100, -101, -102, -103, -104, 1, 2)
+        assert int(prefix) in (-100, -101, -102, -103, -104, -105, 1, 2)
     return 'emitWords(' + (prefix + ', ' if prefix else '') + args[2:] + ');'
 
 source = re.sub(r'printf\("([^"]*)"(.*?)\);', replace, source, flags=re.S)

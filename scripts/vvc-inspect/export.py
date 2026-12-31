@@ -81,6 +81,8 @@ def export(source, au, directory):
             elif tools >> 3:
                 block.append((tools >> 3) - 1)
             blocks.append(block)
+        elif kind == 'BASE':
+            blocks[-1].extend([0, None, None, list(map(int, fields))])
         elif kind in ('TU', 'MV'):
             blocks[-1][15 if kind == 'TU' else 16].append(list(map(int, fields)))
     if len(frames) != 1 or not blocks:

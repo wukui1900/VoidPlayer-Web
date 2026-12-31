@@ -354,6 +354,11 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       ctx.lineWidth = 2/scale;
       ctx.strokeRect(tu.x, tu.y, tu.width, tu.height);
       if (motion) {
+        const base = row?.[20];
+        if (base) group('PU', {
+          L0: '(' + base[0] + ', ' + base[1] + ') / 16',
+          L1: '(' + base[2] + ', ' + base[3] + ') / 16',
+        }, 'Merge MV · pre-DMVR');
         const multi = row && row[16].length > 1;
         const direction = motion.l0 && motion.l1 ? 'L0 + L1' : motion.l0 ? 'L0' : 'L1';
         group('PU', { MV: direction, AMVR: amvr }, multi ? 'MV · 4×4' : 'MV · CU');

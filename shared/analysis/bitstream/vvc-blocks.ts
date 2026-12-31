@@ -6,7 +6,8 @@ type MotionRun = [count: number, ref0: number, poc0: number, x0: number, y0: num
   ref1: number, poc1: number, x1: number, y1: number];
 export type VvcBlock = [x: number, y: number, w: number, h: number, qp: number, qt: number,
   prediction: number, skip: number, merge: number, affine: number, gpm: number, ciip: number,
-  dmvr: number, mip: number, splits: string, transforms: Transform[], runs: MotionRun[], lfnst?: number, imv?: number | null, mergeTool?: 1 | 2];
+  dmvr: number, mip: number, splits: string, transforms: Transform[], runs: MotionRun[], lfnst?: number, imv?: number | null, mergeTool?: 1 | 2 | null,
+  mergePair?: [x0: number, y0: number, x1: number, y1: number]];
 
 export interface VvcData {
   blocks: VvcBlock[];
@@ -49,6 +50,9 @@ export function validateVvc(data: VvcData, frame: ReadonlyAnalysisResult, size: 
   for (const row of data.blocks) {
     if (!Array.isArray(row) || (row.length !== 17 &&
         !(row.length === 18 && [1,2].includes(row[17]!)) &&
+        !(row.length === 21 && row[6] === 0 && row[8] === 1 && !row[9] && row[10] === -1 &&
+          !row[11] && row[12] === 1 && row[17] === 0 && row[18] === null && row[19] === null &&
+          integers(row[20], 4) && row[20]!.every(v => v >= -131072 && v <= 131071)) &&
         !(row.length === 20 && row[6] === 0 && row[8] === 1 && row[17] === 0 &&
           row[18] === null && (row[19] === 1 || row[19] === 2)) &&
         !(row.length === 19 && row[6] === 0 && !row[8] && row[17] === 0 &&

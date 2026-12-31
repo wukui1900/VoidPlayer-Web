@@ -94,7 +94,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
   };
   ctx.lineWidth = 1.5;
   if (plane === 5 || plane === 6) ctx.beginPath();
-  for (const [x, y, w, h, , qt, pred, , , affine, gpm, ciip, dmvr, , path, tus, runs, , , mergeTool] of trace.blocks) {
+  for (const [x, y, w, h, , qt, pred, , , affine, gpm, ciip, dmvr, , path, tus, runs, , , mergeTool, mergePair] of trace.blocks) {
     if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
     if (plane === 4) {
       for (const [tx, ty, tw, th, cbf] of tus) {
@@ -108,6 +108,11 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
+      if (translationOnly && mergePair) {
+        const offset = plane === 5 ? 0 : 2;
+        vector(ctx, project, x+w/2, y+h/2, mergePair[offset], mergePair[offset+1], plane);
+        continue;
+      }
       if (!runs.length || (translationOnly && !uniformTranslation(pred, affine, gpm, ciip, dmvr, mergeTool ?? 0,
         runs.length))) continue;
       // The inspector can show the sampled field. Raster runs may wrap rows.
