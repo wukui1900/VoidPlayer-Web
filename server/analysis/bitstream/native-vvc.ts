@@ -100,7 +100,9 @@ export async function* nativePictures(binary: string, target: VvcTarget, signal:
         hashes.delete(index);
         result.writeUInt32LE(hash);
         expected++;
-        yield { au: index, result };
+        // Keep the offline CLI linear. Interactive sessions only examine a bounded reorder window.
+        const upcoming = maxAdvance === 2048 ? displayNeighbors(input.packets, index, start) : [];
+        yield { au: index, result, upcoming };
         if (!parts.length) return;
       }
     } finally {
@@ -108,4 +110,11 @@ export async function* nativePictures(binary: string, target: VvcTarget, signal:
       stop();
     }
   } finally { input.close(); }
+}
+
+export function displayNeighbors(packets: readonly { au: number; pts: number; configuration: number }[], au: number, start: number) {
+  const current = packets[au];
+  return packets.slice(Math.max(start, au - 32), au + 33)
+    .filter(p => p.configuration === current.configuration && p.pts > current.pts && p.au <= start + 2048)
+    .sort((a, b) => a.pts - b.pts || a.au - b.au).slice(0, 4).map(p => p.au);
 }

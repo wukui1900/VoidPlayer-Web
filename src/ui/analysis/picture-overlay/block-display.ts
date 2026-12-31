@@ -52,19 +52,8 @@ export function blockQualityFill(degradation: number): string {
 
 // A fixed scale keeps equal QPs comparable across frames, tracks and codecs.
 // Spend most of the hue range on the QPs most often compared in the overlay.
-const qpHueStops = [[0, 240], [20, 214], [27, 172], [30, 114], [33, 49], [40, 15], [63, 0]] as const;
-const qpColors = Array.from({ length: 64 }, (_, qp) => {
-  const right = qpHueStops.findIndex(([stop]) => stop >= qp);
-  const [upperQp, upperHue] = qpHueStops[Math.max(1, right)];
-  const [lowerQp, lowerHue] = qpHueStops[Math.max(0, right - 1)];
-  const hue = lowerHue + (upperHue - lowerHue) * (qp - lowerQp) / (upperQp - lowerQp);
-  return `hsl(${hue},90%,50%)`;
-});
-export const qpGradient = `linear-gradient(to right,${qpColors.join(',')})`;
-
-// Fixed logarithmic bands keep the same color meaning across frames and tracks.
-const bitBands = [0, 1, 8, 32, 128, 512, 2048, 8192, 32768] as const;
-export const bitBandColors = bitBands.map((_, index) => `hsl(${240 - index * 240 / (bitBands.length - 1)},90%,50%)`);
+import { nativePrediction, predictionColors, qpColors, bitBands, bitBandColors } from '../../../../shared/analysis/bitstream/visualization.ts';
+export { predictionColors, qpGradient, bitBandColors } from '../../../../shared/analysis/bitstream/visualization.ts';
 export function bitBandLabel(key: string) {
   const index = Number(key), min = bitBands[index], next = bitBands[index + 1];
   if (index === 0) return '0 bit';
@@ -115,22 +104,11 @@ export function matchesBlockFilter(
   return key === filter.key;
 }
 
-export const predictionColors = {
-  intra: '#fe4500', special: '#ab2523', uni: '#4169e1', bi: '#32cd32', skip: 'transparent', inter: '#9098a4', ibc: '#c6afd9',
-};
-
 export function predictionType(block: AnalysisBlock, inter?: InterFrame | null, native?: VvcBlock,
   point = { x: block.x + block.width/2, y: block.y + block.height/2 }): keyof typeof predictionColors {
-  if (native?.[7] || block.mode === 'skip') return 'skip';
-  if (native?.[6] === 2) return 'ibc';
-  if (block.mode === 'intra') {
-    return native && (native[17] || native[13] || native[15].some(tu => tu[5] !== 0)) ? 'special' : 'intra';
-  }
-  if (native) {
-    let cell = Math.floor((point.y-native[1])/4)*(native[2]/4) + Math.floor((point.x-native[0])/4);
-    const run = native[16].find(r => (cell -= r[0]) < 0);
-    if (run) return run[1] >= 0 && run[5] >= 0 ? 'bi' : 'uni';
-  }
+  if (block.mode === 'skip') return 'skip';
+  if (native) return nativePrediction(native, point.x, point.y);
+  if (block.mode === 'intra') return block.mode;
   const pu = inter?.recordAt(point);
   if (pu?.model === 'IBC') return 'ibc';
   return pu?.l0 && pu.l1 ? 'bi' : pu?.l0 || pu?.l1 ? 'uni' : 'inter';

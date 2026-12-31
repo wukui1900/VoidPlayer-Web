@@ -1,3 +1,4 @@
+import { nativePrediction } from '../shared/analysis/bitstream/visualization.ts';
 export function intersects(b, roi) {
   if (!roi) return true;
   const [x,y,w,h] = roi;
@@ -27,9 +28,9 @@ function expand(base, row, addr) {
   const tu = tus.map(([x,y,width,height,cbf,mtsIdx]) => ({ x,y,width,height,cbf,mtsIdx }));
   const b = { ...base,ctuAddr:addr,qp,qtDepth,skip,merge,affine,gpm,ciip,dmvrCondition,mip,lfnstIdx,tu,mv,
     splitPath:[...path].map(d => ['', 'QT','BT_H','BT_V','TT_H','TT_V'][d]) };
-  const center = motionAt(b,x+width/2,y+height/2);
-  b.prediction = skip ? 'skip' : pred === 2 ? 'ibc' : pred === 1 ? 'intra' : center?.l0 && center.l1 ? 'bi' : 'uni';
-  b.specialIntra = pred === 1 && !!(mip || lfnstIdx || tu.some(t => t.mtsIdx));
+  const prediction = nativePrediction(row,x+width/2,y+height/2);
+  b.specialIntra = prediction === 'special';
+  b.prediction = b.specialIntra ? 'intra' : prediction;
   return b;
 }
 

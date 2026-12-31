@@ -1,4 +1,6 @@
 """Offline PNG evidence from a display-order frame and its checked block records."""
+import bisect
+import colorsys
 import io
 import json
 import math
@@ -24,7 +26,12 @@ image = Image.open(io.BytesIO(png)).convert("RGB")
 if image.size != (row["width"], row["height"]):
     raise ValueError("Decoder and coded dimensions differ")
 base = image.crop((x, y, x+w, y+h)).resize((w*scale, h*scale), Image.Resampling.NEAREST)
-colors = {"intra": "#fe4500", "uni": "#4169e1", "bi": "#32cd32", "inter": "#4169e1"}
+colors = data["predictionColors"]
+
+
+def rgb(hsl):
+    hue = float(hsl[4:].split(",")[0])
+    return tuple(round(v*255) for v in colorsys.hls_to_rgb(hue/360, 0.5, 0.9))
 
 
 def arrows(draw, block, left, top):
@@ -63,15 +70,17 @@ for layer in data["layers"]:
         if layer == "partition":
             draw.rectangle(rect, outline="white")
         elif layer == "prediction":
-            color = "#ab2523" if b.get("specialIntra") else colors.get(b["prediction"])
-            if color:
+            color = colors["special"] if b.get("specialIntra") else colors.get(b["prediction"])
+            if color and color != "transparent":
                 draw.rectangle(rect, fill=color)
         elif layer == "mv":
             arrows(draw, b, left, top)
         elif b.get(layer) is not None:
-            value = b[layer]/63 if layer == "qp" else b[layer]/(b["width"]*b["height"])
-            v = min(255, max(0, round(value*255)))
-            draw.rectangle(rect, fill=(v, 255-abs(2*v-255), 255-v))
+            if layer == "qp":
+                color = data["qpColors"][max(0, min(63, b[layer]))]
+            else:
+                color = data["bitBandColors"][bisect.bisect_right(data["bitBands"], b[layer])-1]
+            draw.rectangle(rect, fill=rgb(color))
     if layer == "partition" and row["ctuSize"]:
         step = row["ctuSize"]*scale
         for i in range((-x*scale) % step, result.width, step):
@@ -80,4 +89,5 @@ for layer in data["layers"]:
             draw.line((0, j, result.width, j), fill="yellow", width=2)
     if layer in ("prediction", "qp", "bits"):
         result = Image.blend(base, result, 0.5)
-    result.save(os.path.join(directory, f"frame-{row['frame']}-{layer}.png"))
+    file = data["name"] + ".png" if "name" in data else f"frame-{row['frame']}-{layer}.png"
+    result.save(os.path.join(directory, file))

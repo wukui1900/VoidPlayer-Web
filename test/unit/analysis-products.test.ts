@@ -637,6 +637,11 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
     prefixHash: slice?.prefixHash, cells: [Array(19).fill(0)], syntax: [], blocks, alf: [[1, 0, 1, 14]] };
   const parsed = parseTrace(JSON.stringify(trace), frame);
   assert.equal(parsed.schema, 'vvc-ctu-1');
+  const envelope = { schema:'voidplayer-inspection-1', picture:frame.picture, trace };
+  assert.deepEqual(parseTrace(JSON.stringify(envelope),frame),parsed);
+  assert.deepEqual(parseTrace(JSON.stringify({ picture:frame.picture,trace }),frame),parsed);
+  assert.throws(() => parseTrace(JSON.stringify({ ...envelope,trace:{ ...trace,au:4 } }),frame));
+  assert.throws(() => parseTrace(JSON.stringify({ ...envelope,schema:'unknown' }),frame));
   const words = Int32Array.from([-100, 12, 32, 32, 32, -101, ...trace.cells[0], ...trace.alf[0],
     ...blocks.flatMap(b => [-102, ...b.slice(0, 14) as number[], 3, -1,
       ...b[15].flatMap(t => [-103, ...t]), ...b[16].flatMap(m => [-104, ...m])])]);
@@ -745,4 +750,21 @@ test('special intra palette uses LFNST, MIP and non-default luma transforms', ()
   row[13] = 0;
   row[15][0][5] = 2;
   assert.equal(predictionType(block,null,row), 'special');
+});
+
+test('ROI clips boundary blocks and keeps missing values out of denominators', async () => {
+  const { regionStats, predictionColors, bitBands } = await import('../../shared/analysis/bitstream/visualization.ts');
+  const r = regionStats([
+    { x:0,y:0,width:8,height:8,qp:0,bits:16,mode:'intra' },
+    { x:8,y:0,width:8,height:8,qp:null,mode:'skip' },
+  ],6,2,6,4);
+  assert.deepEqual(r.modes,{ intra:8,skip:16 });
+  assert.equal(r.pixels,24);
+  assert.equal(r.qpPixels,8);
+  assert.equal(r.qpMean,0);
+  assert.equal(r.estimatedBits,2);
+  assert.equal(r.bitPixels,8);
+  assert.equal(predictionColors.inter,'#9098a4');
+  assert.notEqual(predictionColors.inter,predictionColors.uni);
+  assert.equal(bitBands.at(-1),32768);
 });

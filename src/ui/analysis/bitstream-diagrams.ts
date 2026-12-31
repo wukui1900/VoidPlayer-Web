@@ -47,6 +47,7 @@ function appendQualityFactors(body: HTMLTableSectionElement, items: readonly { l
   }
   td.append(grid);
 }
+const referenceFrameColors = { I: '#DC3232', P: '#3232DC', B: '#32DC32' } as const;
 const palette = ['#6aaeff', '#f0b429', '#5bc9b3', '#bca0f8', '#ef839f', '#d4bd82', '#67c8ec', '#a8cd75'];
 const typeColor = (type: number) => palette[type % palette.length];
 function drawContainerBar(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, color: string, ink: string) {
@@ -188,12 +189,17 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
     });
     if (point.picture) {
       const p = point.picture, r = p.references;
-      const frame = row(t(msg('analysis.codedFrame', '编码帧')), `#${p.picture.au + 1}${r ? ` · ${r.frameType} · POC ${r.poc}` : ''}`); frame.className = 'analysis-card-frame';
+      const order = row('Display —', 'Stream #' + p.picture.au);
+      order.className = 'analysis-card-frame';
+      order.cells[0].dataset.displayPts = String(sessionTime(p.sourcePtsUs));
+      order.cells[0].dataset.streamAu = String(p.picture.au);
+      const frame = row('QP ' + (p.qpMean?.toFixed(2) ?? '—'), r ? r.frameType + ' · POC ' + r.poc : '—');
+      frame.className = 'analysis-card-frame';
       if (mode === 'references') {
         const depth = document.createElement('span'); depth.className = 'analysis-card-depth';
         depth.textContent = layerLabel(p); depth.title = layerTitle(p); depth.dataset.layerSource = p.referenceLayer?.source ?? 'unknown';
         frame.cells[1].append(depth);
-        for (const list of [0, 1] as const) row(`L${list}`, r?.state === 'ready' ? r.edges.filter(e => e.list === list).map(e => `#${e.au + 1}`).join(', ') || '—' : t(msg('analysis.referenceMissing', '参考记录不可用'))).dataset.list = String(list);
+        for (const list of [0, 1] as const) row(`L${list}`, r?.state === 'ready' ? r.edges.filter(e => e.list === list).map(e => `#${e.au}`).join(', ') || '—' : t(msg('analysis.referenceMissing', '参考记录不可用'))).dataset.list = String(list);
       } else if (mode === 'quality') {
         const q = p.quality, sq = p.streamingQuality;
         const score = qualityScoreOf(p), mos = qualityMosOf(p);
@@ -280,8 +286,8 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
       columns(total, counts.reduce((sum, value) => sum + value, 0), totalBytes);
       if (point.bucket && presentation.size) row(t(msg('analysis.meanNaluSize', '平均每帧 · KiB')), (totalBytes / point.bucket.pictures / 1024).toFixed(1)).cells[1].colSpan = Number(presentation.types) + Number(presentation.size);
       // Metadata spans all selected value columns; type and size rows stay aligned.
-      const meta = body.querySelector<HTMLTableRowElement>('.analysis-card-frame');
-      if (meta) meta.cells[1].colSpan = Number(presentation.types) + Number(presentation.size);
+      for (const meta of body.querySelectorAll<HTMLTableRowElement>('.analysis-card-frame'))
+        meta.cells[1].colSpan = Number(presentation.types) + Number(presentation.size);
     }
     return table;
   }
@@ -368,7 +374,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
     const text = style.getPropertyValue('--text-secondary').trim() || '#aaa', grid = style.getPropertyValue('--analysis-grid').trim() || '#80808030';
     const hitOutline = style.getPropertyValue('--text').trim() || text;
     const trackColor = options.slotColor?.() || '#6aaeff';
-    const referenceColors = [style.getPropertyValue('--analysis-reference-l0').trim() || '#d75d18', style.getPropertyValue('--analysis-reference-l1').trim() || '#14813b'];
+    const referenceColors = [style.getPropertyValue('--analysis-reference-l0').trim() || '#B46500', style.getPropertyValue('--analysis-reference-l1').trim() || '#803AC7'];
     let qualityMean: number | null = null, qualityMin: number | null = null, qualityMax: number | null = null, qualityPumpingMax = 0;
     if (mode === 'quality') {
       if (qualityBuckets.length) {
@@ -402,7 +408,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
     }
     const legendItems: { label: string; color: string; type?: number; origin?: 'container' | 'mixed'; boxes?: string }[] = [];
     if (mode === 'references') {
-      legendItems.push({ label: 'I', color: '#f0b429' }, { label: 'P', color: '#6aaeff' }, { label: 'B', color: '#bca0f8' });
+      for (const [label, color] of Object.entries(referenceFrameColors)) legendItems.push({ label, color });
       if (!buckets.length) legendItems.push({ label: 'L0', color: referenceColors[0] }, { label: 'L1', color: referenceColors[1] });
     } else if (mode !== 'quality') {
       const types = [...new Set([...data!.types, ...headerTypes])].sort((a, b) => a - b), codec = data!.codec!;
@@ -470,7 +476,6 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
           if (entry instanceof HTMLButtonElement) { entry.type = 'button'; entry.dataset.naluType = String(item.type); }
           if (mode === 'references' && /^L[01]$/.test(item.label)) entry.dataset.referenceList = item.label.slice(1);
           dot.style.backgroundColor = item.color;
-          if (entry.dataset.referenceList === '1') { dot.style.backgroundColor = 'transparent'; dot.style.borderTop = `2px dashed ${item.color}`; }
           entry.append(dot, document.createTextNode(item.label));
           const filterHint = item.type === undefined ? '' : t(msg('analysis.naluSoloHint', '点击切换筛选；右键或长按单选，再次操作恢复全部'));
           if (filterHint) entry.title = filterHint;
@@ -679,7 +684,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
           clipPlot();
           for (const b of buckets) if (b.frames[type]) {
             const x = xOf((b.startUs + b.endUs) / 2), width = chartBarWidth((b.endUs - b.startUs) / (endUs - startUs) * span, 2);
-            ctx.fillStyle = legendItems[row].color; ctx.globalAlpha = .25 + .75 * Math.sqrt(b.frames[type] / max);
+            ctx.fillStyle = referenceFrameColors[type]; ctx.globalAlpha = .25 + .75 * Math.sqrt(b.frames[type] / max);
             ctx.fillRect(x - width / 2, yy - 4, width, 8); points.push({ x, y: yy, bucket: b });
             ctx.globalAlpha = 1;
             if (b.startUs === chosenBucket) drawHitRect(ctx, { x: x - width / 2, y: yy - 4, width, height: 8 }, hitOutline);
@@ -703,15 +708,41 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
         for (const p of usable) { const point = { picture: p, x: xOf(pictureTime(p)), y: yOf(p.referenceLayer?.level ?? 0) }; points.push(point); map.set(p.picture.au, point); }
         clipPlot();
         const selected = chosenAu ?? data?.anchorAu;
-        for (const point of points) for (const edge of point.picture!.references!.edges) {
-          const target = map.get(edge.au), highlighted = point.picture!.picture.au === selected || edge.au === selected;
-          const x = target?.x ?? left - 12, yy = target?.y ?? bottom - 8;
-          ctx.strokeStyle = highlighted ? referenceColors[edge.list] : grid; ctx.lineWidth = highlighted ? 1.6 : 1; ctx.setLineDash(!target ? [2, 3] : edge.list === 1 ? [7, 4] : []);
-          ctx.beginPath(); ctx.moveTo(point.x, point.y); ctx.lineTo(x, yy); ctx.stroke(); ctx.setLineDash([]);
-          if (highlighted) { const angle = Math.atan2(yy - point.y, x - point.x), clearance = target ? radius + 3 : 8, ax = x - Math.cos(angle) * clearance, ay = yy - Math.sin(angle) * clearance; ctx.beginPath(); ctx.moveTo(ax - Math.cos(angle - .5) * 5, ay - Math.sin(angle - .5) * 5); ctx.lineTo(ax, ay); ctx.lineTo(ax - Math.cos(angle + .5) * 5, ay - Math.sin(angle + .5) * 5); ctx.stroke(); }
+        // Paint the context first so it never obscures the selected picture's links.
+        for (const foreground of [false, true]) for (const point of points) {
+          const outgoing = point.picture!.picture.au === selected;
+          const edges = point.picture!.references!.edges;
+          for (const edge of edges) {
+            const incoming = edge.au === selected;
+            if ((outgoing || incoming) !== foreground) continue;
+            const target = map.get(edge.au);
+            const x = target?.x ?? left - 12, yy = target?.y ?? bottom - 8;
+            const angle = Math.atan2(yy - point.y, x - point.x);
+            // A single picture can occur in both lists. Separate those strokes.
+            const paired = foreground && edges.some(e => e.au === edge.au && e.list !== edge.list);
+            const offset = paired ? (edge.list ? 1.5 : -1.5) : 0;
+            const dx = -Math.sin(angle) * offset, dy = Math.cos(angle) * offset;
+            ctx.strokeStyle = foreground ? referenceColors[edge.list] : grid;
+            ctx.lineWidth = foreground ? 1.6 : 1;
+            ctx.setLineDash(incoming ? [5, 3] : []);
+            ctx.beginPath();
+            ctx.moveTo(point.x + dx, point.y + dy);
+            ctx.lineTo(x + dx, yy + dy);
+            ctx.stroke();
+            if (!foreground) continue;
+            ctx.setLineDash([]);
+            const clearance = target ? radius + 3 : 8;
+            const ax = x + dx - Math.cos(angle) * clearance, ay = yy + dy - Math.sin(angle) * clearance;
+            ctx.beginPath();
+            ctx.moveTo(ax - Math.cos(angle - .5) * 5, ay - Math.sin(angle - .5) * 5);
+            ctx.lineTo(ax, ay);
+            ctx.lineTo(ax - Math.cos(angle + .5) * 5, ay - Math.sin(angle + .5) * 5);
+            ctx.stroke();
+          }
         }
         for (const point of points) {
-          const frameType = point.picture!.references!.frameType, color = frameType === 'I' ? '#f0b429' : frameType === 'P' ? '#6aaeff' : '#bca0f8', picked = point.picture!.picture.au === selected;
+          const color = referenceFrameColors[point.picture!.references!.frameType];
+          const picked = point.picture!.picture.au === selected;
           if (picked) drawHitPoint(ctx, point.x, point.y, radius, color, hitOutline);
           else { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill(); }
         }
@@ -785,7 +816,7 @@ export function installBitstreamDiagrams(host: HTMLElement, session: ReviewSessi
       : buckets.length ? mode === 'quality' ? t(msg('analysis.qualityOverview', '汇总：浅色带表示最低分至均分，点击区间或“最差区间”放大查看逐帧质量与劣化块'))
         : mode === 'references' ? t(msg('analysis.referenceOverview', '整片帧类型分布 · 放大查看参考金字塔与 L0 / L1 连线')) : t(msg('analysis.naluOverview', '汇总：每个时间段按选中类型显示平均帧大小与类型分布 · 放大查看逐帧细节'))
       : mode === 'quality' ? t(msg('analysis.qualityLegend', '流式无参主观分 (0–100，含时域跌落惩罚) · 点击“最差帧”或开启“遮罩联动”查看劣化块'))
-      : mode === 'references' ? t(msg('analysis.referenceLegend', 'L0 实线 · L1 长虚线 · 点线指向视图外参考帧；活动参考列表不表示每个块都使用该参考帧')) : t(msg('analysis.naluLegend', '横轴为时间 · 大小不含长度前缀 · 点击图例筛选，点击帧定位'));
+      : mode === 'references' ? t(msg('analysis.referenceLegend', '实线为选中帧参考的帧，虚线为引用选中帧的帧。颜色区分 L0 和 L1，活动列表不代表每个块都使用该参考帧。')) : t(msg('analysis.naluLegend', '横轴为时间 · 大小不含长度前缀 · 点击图例筛选，点击帧定位'));
     detail.title = detail.textContent;
     options.rendered?.();
   }

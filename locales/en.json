@@ -1207,10 +1207,6 @@
     "source": "选择要显示的图表",
     "translation": "Choose the charts to display."
   },
-  "analysis.codedFrame": {
-    "source": "编码帧",
-    "translation": "Coded frame"
-  },
   "analysis.compareTracks": {
     "source": "对比轨道",
     "translation": "Compared tracks"
@@ -1238,6 +1234,10 @@
   "analysis.containerOrigin": {
     "source": "来自容器头部",
     "translation": "From container header"
+  },
+  "analysis.coverage": {
+    "source": "已分析帧",
+    "translation": "Analyzed pictures"
   },
   "analysis.currentFrameNumbers": {
     "source": "当前上屏帧号",
@@ -1505,6 +1505,10 @@
     "source": "请输入片源范围内的起止时间，结束时间须晚于起始时间",
     "translation": "Enter times within the source range, with the end after the start."
   },
+  "analysis.layerOpacity": {
+    "source": "遮罩不透明度",
+    "translation": "Overlay opacity"
+  },
   "analysis.layoutMerged": {
     "source": "码流合并",
     "translation": "Merged streams"
@@ -1594,9 +1598,17 @@
     "source": "尚未载入视频",
     "translation": "No video loaded yet"
   },
+  "analysis.originalView": {
+    "source": "原图",
+    "translation": "Original"
+  },
   "analysis.otherNaluTypes": {
     "source": "其他类型",
     "translation": "Other types"
+  },
+  "analysis.outside": {
+    "source": "区域超出编码画面",
+    "translation": "Region outside coded picture"
   },
   "analysis.panVisibleRange": {
     "source": "平移图表可见区间",
@@ -1794,8 +1806,8 @@
     "translation": "Frame reference chart. Horizontal axis: whole-source time. Overview shows frame types; zoom in for reference pyramids and connections. Arrow keys select, Enter inspects."
   },
   "analysis.referenceLegend": {
-    "source": "L0 实线 · L1 长虚线 · 点线指向视图外参考帧；活动参考列表不表示每个块都使用该参考帧",
-    "translation": "Solid L0 · Long-dashed L1 · Dotted lines lead to offscreen reference frames; active lists do not mean every block uses every reference."
+    "source": "实线为选中帧参考的帧，虚线为引用选中帧的帧。颜色区分 L0 和 L1，活动列表不代表每个块都使用该参考帧。",
+    "translation": "Solid lines show references used by the selected frame. Dashed lines show frames referencing it. Colors distinguish L0 and L1. Individual blocks may use only some active references."
   },
   "analysis.referenceMissing": {
     "source": "参考记录不可用",
@@ -1812,6 +1824,18 @@
   "analysis.referenceSection": {
     "source": "帧参考",
     "translation": "Frame references"
+  },
+  "analysis.refs": {
+    "source": "参考列表",
+    "translation": "Reference lists"
+  },
+  "analysis.region": {
+    "source": "区域统计 · ROI",
+    "translation": "Region statistics · ROI"
+  },
+  "analysis.resizeDetails": {
+    "source": "调整块信息宽度",
+    "translation": "Resize block inspector"
   },
   "analysis.resumeTrack": {
     "source": "继续分析轨道 {slot}",
@@ -1844,6 +1868,10 @@
   "analysis.stateUnsupported": {
     "source": "不可用",
     "translation": "Unsupported"
+  },
+  "analysis.stats": {
+    "source": "全片统计",
+    "translation": "Stream statistics"
   },
   "analysis.statusLabel": {
     "source": "当前上屏帧号（{axis}）：{summary}",

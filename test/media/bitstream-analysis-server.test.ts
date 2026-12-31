@@ -1178,3 +1178,12 @@ test('native VVC validates requests, reuses pictures and serves compressed binar
     await f.close();
   }
 });
+
+test('native VVC selects presentation neighbors across reordered B pictures', async () => {
+  const { displayNeighbors } = await import('../../server/analysis/bitstream/native-vvc.ts');
+  const packets = [0,16,8,4,2,1,3,6,5,7].map((pts,au) => ({ au,pts,configuration:0 }));
+  assert.deepEqual(displayNeighbors(packets,0,0),[5,4,6,3]);
+  assert.deepEqual(displayNeighbors(packets,5,0),[4,6,3,8]);
+  packets[4].configuration = 1;
+  assert.deepEqual(displayNeighbors(packets,0,0),[5,6,3,8]);
+});

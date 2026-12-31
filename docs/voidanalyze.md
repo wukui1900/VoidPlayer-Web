@@ -41,6 +41,7 @@ node cli/main.mjs render "$VIDEO" --frame 32 --roi 0,0,128,128 --scale 2 --outpu
 | `headers`、`refs` | NALU 与容器头、帧参考列表 |
 | `bits`、`quality`、`anomalies` | 包大小与块码量估算、无参考质量、码量突增候选 |
 | `ctu`、`blocks`、`inspect` | CTU 统计、亮度编码块、指定坐标的块及运动与滤波信息 |
+| `roi`、`reference-crops` | 任意矩形的逐帧统计、当前 CU 和 L0/L1 参考区域裁剪 |
 | `motion`、`tools` | 运动场连续段、编码工具使用次数和覆盖面积 |
 | `export`、`query` | 生成分析包、离线查询已有包目录 |
 | `render`、`compare` | 导出指定帧 PNG、比较两个文件的逐帧统计 |
@@ -52,12 +53,12 @@ node cli/main.mjs render "$VIDEO" --frame 32 --roi 0,0,128,128 --scale 2 --outpu
 | `--frame`、`--au`、`--poc` | 单值或闭区间，如 `--frame 0:9` 取前十帧。多个条件取交集 |
 | `--type B` | 按 I、P、B 筛选。离线查询时用于 frames 表 |
 | `--x 64 --y 64` | inspect 必填，原点在编码画面左上角。建议同时指定帧 |
-| `--roi x,y,w,h` | blocks、motion、ctu 和 render 支持。宽高必须为正整数 |
+| `--roi x,y,w,h` | blocks、motion、ctu、roi 和 render 支持。宽高必须为正整数 |
 | `--format csv --fields frame,bytes` | 选择输出格式和顶层字段，字段之间无空格 |
 | `--table frames` | query 默认表。还可选 headers、references，deep 包另有 blocks 和 ctus |
 | `--where 'qpMean >= 35'` | 仅 query 支持。表达式用引号包住，防止 shell 误作重定向 |
 | `--sort bytes:desc --limit 10` | query 按数值降序取前十条。升序使用 asc |
-| `--output DIR` | export 和 render 必填。父目录须存在，DIR 须为新目录 |
+| `--output DIR` | export、reference-crops 和 render 必填。父目录须存在，DIR 须为新目录 |
 | `--scale 2` | render 放大倍数为 1 至 8 的整数，缩放后不超过 6400 万像素 |
 
 帧表常用字段包括 `bytes`（包字节数）、`qpMean`（面积加权 QP）、`cuCount`（块数）、`modePixels`（各预测模式覆盖像素数）、`mvMeanPx`（平均运动长度，单位为亮度像素）和 `score`（无参考质量分，越高越好）。缺失值 null 不等于 0。inspect 的 `block.mv` 包含整块运动场，`motion` 是命中坐标的连续段，`block.tu` 是变换块列表。
@@ -96,7 +97,19 @@ node cli/main.mjs render sample.266 --frame 1 --roi 0,0,128,128 --scale 2 --outp
 
 query 离线逐行扫描，不启动解码器。where 支持单个数值字段和 <、<=、=、>=、>。排序需同时指定 limit，最大 10000。--fields 选择顶层字段。默认 stdout 为 JSON 数组，可切换 jsonl、csv，嵌套 CSV 单元格保存 JSON。诊断写 stderr。只接受退出码 0 的结果。--limit 限制标准输出记录数，导出包的帧范围使用 --frame、--au 或 --poc。
 
-render 额外需要支持输入格式的 FFmpeg、Python 3 和 Pillow。按 FFmpeg 显示序读取第一视频轨，要求与 core 有一致的帧顺序和编码尺寸。可用 --layers original,prediction,partition,qp,mv,bits 选择图层。QP 用 0 至 63 映射，bits 用 0 至 1 估算 bit/亮度像素映射，区间外截断。MV 仅绘制平移块。原图是 FFmpeg 转换的 RGB 预览，不用于逐样本一致性检验。
+render 额外需要支持输入格式的 FFmpeg、Python 3 和 Pillow。按 FFmpeg 显示序读取第一视频轨，要求与 core 有一致的帧顺序和编码尺寸。可用 --layers original,prediction,partition,qp,mv,bits 选择图层。QP 使用与播放器一致的 0 至 63 色标。bits 按块估算位数分档，起点为 0、1、8、32、128、512、2048、8192、32768 bit。预测方向未知时使用灰色。MV 仅绘制平移块。原图是 FFmpeg 转换的 RGB 预览，不用于逐样本一致性检验。
+
+## ROI 和参考区域对比
+
+```sh
+node cli/main.mjs roi sample.266 --frame 0:9 --roi 16,24,128,96 --format jsonl
+node cli/main.mjs motion sample.266 --frame 2 --limit 8
+node cli/main.mjs reference-crops sample.266 --frame 2 --x 192 --y 0 --scale 4 --output refs2
+```
+
+roi 返回矩形与各编码块的交集像素数、基础模式面积、面积加权 QP 和估算位数。部分相交的块按覆盖比例分配估算位数。qpPixels 和 bitPixels 分别表示对应指标的已知像素数。blocks --roi 仍返回完整块记录。
+
+reference-crops 需要单个显示帧、原生 VVC、FFmpeg 及 Pillow。先用 motion 找到带 L0 或 L1 的位置。按选中 4×4 单元的运动矢量平移整个 CU，用活动列表和 POC 联合匹配参考 AU。再次扫描基础帧信息，找到所需 AU 后停止，得到显示序，输出 current.png、有效的 L0.png 和 L1.png，以及 references.json。原始分数位置与取整后限制在画面内的裁剪矩形均保留。没有矢量、参考关系不唯一或分辨率变化时会报错。裁剪仅供视觉比对，未执行亚像素插值、加权融合或环路滤波前预测重建。
 
 ## 统计口径
 

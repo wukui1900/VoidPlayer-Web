@@ -1328,10 +1328,6 @@
     "source": "选择要显示的图表",
     "params": {}
   },
-  "analysis.codedFrame": {
-    "source": "编码帧",
-    "params": {}
-  },
   "analysis.compareTracks": {
     "source": "对比轨道",
     "params": {}
@@ -1362,6 +1358,10 @@
   },
   "analysis.containerOrigin": {
     "source": "来自容器头部",
+    "params": {}
+  },
+  "analysis.coverage": {
+    "source": "已分析帧",
     "params": {}
   },
   "analysis.currentFrameNumbers": {
@@ -1658,6 +1658,10 @@
     "source": "请输入片源范围内的起止时间，结束时间须晚于起始时间",
     "params": {}
   },
+  "analysis.layerOpacity": {
+    "source": "遮罩不透明度",
+    "params": {}
+  },
   "analysis.layoutMerged": {
     "source": "码流合并",
     "params": {}
@@ -1750,8 +1754,16 @@
     "source": "尚未载入视频",
     "params": {}
   },
+  "analysis.originalView": {
+    "source": "原图",
+    "params": {}
+  },
   "analysis.otherNaluTypes": {
     "source": "其他类型",
+    "params": {}
+  },
+  "analysis.outside": {
+    "source": "区域超出编码画面",
     "params": {}
   },
   "analysis.panVisibleRange": {
@@ -1930,7 +1942,7 @@
     "params": {}
   },
   "analysis.referenceLegend": {
-    "source": "L0 实线 · L1 长虚线 · 点线指向视图外参考帧；活动参考列表不表示每个块都使用该参考帧",
+    "source": "实线为选中帧参考的帧，虚线为引用选中帧的帧。颜色区分 L0 和 L1，活动列表不代表每个块都使用该参考帧。",
     "params": {}
   },
   "analysis.referenceMissing": {
@@ -1947,6 +1959,18 @@
   },
   "analysis.referenceSection": {
     "source": "帧参考",
+    "params": {}
+  },
+  "analysis.refs": {
+    "source": "参考列表",
+    "params": {}
+  },
+  "analysis.region": {
+    "source": "区域统计 · ROI",
+    "params": {}
+  },
+  "analysis.resizeDetails": {
+    "source": "调整块信息宽度",
     "params": {}
   },
   "analysis.resumeTrack": {
@@ -1989,6 +2013,10 @@
   },
   "analysis.stateUnsupported": {
     "source": "不可用",
+    "params": {}
+  },
+  "analysis.stats": {
+    "source": "全片统计",
     "params": {}
   },
   "analysis.statusLabel": {

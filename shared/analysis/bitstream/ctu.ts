@@ -22,13 +22,13 @@ export function sliceInfo(codec: ReadonlyAnalysisResult['codec'], n: NaluRecord,
 }
 
 export function ctuAt(frame: ReadonlyAnalysisResult, size: number, x: number, y: number,
-  native?: ReadonlyMap<number, VvcData['blocks'][number]>) {
+  native?: ReadonlyMap<number, VvcData['blocks'][number]>, candidates?: readonly number[]) {
   const col = Math.floor(x / size), row = Math.floor(y / size);
   const address = row * Math.ceil(frame.width / size) + col;
   let pixels = 0, min = Infinity, max = -Infinity;
   let samples = 0, sum = 0, count = 0, bits = 0, known = true;
   const modes = { intra: 0, inter: 0, skip: 0 };
-  for (const b of frame.blocks) {
+  for (const b of candidates ? candidates.map(i => frame.blocks[i]) : frame.blocks) {
     if (Math.floor(b.x / size) !== col || Math.floor(b.y / size) !== row) continue;
     count++;
     modes[b.mode]++;
@@ -61,7 +61,9 @@ export type SaoTrace = ({ schema: 'hevc-ctu-1' } | ({ schema: 'vvc-ctu-1' } & Vv
 }
 
 export function parseTrace(text: string, frame: ReadonlyAnalysisResult): SaoTrace {
-  return validateTrace(JSON.parse(text), frame);
+  const data = JSON.parse(text);
+  return validateTrace(data?.schema === 'voidplayer-inspection-1' || (data?.picture && data?.trace && !data.schema)
+    ? data.trace : data, frame);
 }
 
 export function validateTrace(trace: SaoTrace, frame: ReadonlyAnalysisResult): SaoTrace {

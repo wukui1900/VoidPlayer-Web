@@ -1,3 +1,4 @@
+import { regionStats } from '../../../../shared/analysis/bitstream/visualization.ts';
 import { vvcDetail, type VvcBlock } from '../../../../shared/analysis/bitstream/vvc-blocks.ts';
 import type { AnalysisBlock, ReadonlyAnalysisResult } from '../../../../shared/analysis/bitstream/contract.ts';
 import type { CodingFeatures } from '../../../../shared/media/codecs/coding-features.ts';
@@ -56,6 +57,51 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     for (const name of vvcLayers) layer.add(new Option(name));
     file.parentElement!.firstChild!.textContent = 'VVdeC JSON ↑';
   }
+  const region = document.createElement('details');
+  const heading = document.createElement('summary');
+  heading.textContent = t(msg('analysis.region','区域统计 · ROI'));
+  const regionForm = document.createElement('form');
+  regionForm.className = 'ctu-jump';
+  const report = document.createElement('p');
+  const dimensions = [frame.width,frame.height,frame.width,frame.height];
+  const coordinates = ['X','Y','W','H'].map((key,i) => {
+    const label = document.createElement('label'), field = document.createElement('input');
+    field.type = 'number';
+    field.required = true;
+    field.min = i < 2 ? '0' : '1';
+    field.max = String(dimensions[i] - Number(i < 2));
+    field.value = String(i < 2 ? 0 : Math.min(128,dimensions[i]));
+    label.append(key,field);
+    regionForm.append(label);
+    return field;
+  });
+  const calculate = document.createElement('button');
+  calculate.textContent = '↵';
+  calculate.setAttribute('aria-label',heading.textContent);
+  regionForm.append(calculate);
+  region.append(heading,regionForm,report);
+  fields.before(region);
+  let measured = '';
+  function measure() {
+    const [x,y,w,h] = coordinates.map(c => c.valueAsNumber);
+    if (x+w > frame.width || y+h > frame.height) {
+      measured = '';
+      report.textContent = t(msg('analysis.outside','区域超出编码画面'));
+      return;
+    }
+    const key = [x,y,w,h].join(',');
+    if (key === measured && report.textContent) return;
+    measured = key;
+    const blocks = native.size ? frame.blocks.map(b => b.qp !== null ? b :
+      { ...b, qp: native.get(b.y * frame.width + b.x)?.[4] ?? null }) : frame.blocks;
+    const r = regionStats(blocks,x,y,w,h);
+    report.textContent = [r.count + ' CU/MB', 'QP ' + (r.qpMean?.toFixed(2) ?? '—'),
+      '≈ ' + (r.estimatedBits?.toFixed(1) ?? '—') + ' bit',
+      ...Object.entries(r.modes).map(([k,v]) => k+' '+(100*v/r.pixels).toFixed(1)+'%')].join(' · ');
+  }
+  regionForm.onsubmit = event => { event.preventDefault(); measure(); };
+  regionForm.oninput = () => { report.textContent = ''; };
+  region.ontoggle = () => { if (region.open && regionForm.checkValidity()) measure(); };
   const status = sidebar.querySelector('output')!;
   const sets = frame.containerHeader?.parameterSets ?? features?.parameterSets ?? [];
   const config = frame.containerHeader?.parameterSets ? 'Config #' + frame.picture.configuration : t(msg('ctu.initial', '初始配置'));
@@ -77,7 +123,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   close.setAttribute('aria-label', close.title);
   zoom.title = t(msg('ctu.zoom', '放大选中的 CTU'));
   file.parentElement!.hidden = frame.codec === 'h264';
-  const help = sidebar.querySelector('details')!;
+  const help = sidebar.querySelector('pre')!.closest('details')!;
   help.hidden = frame.codec === 'h264';
   help.querySelector('summary')!.textContent = vvc ? t(msg('ctu.vvcHelp', '如何采集 VVC 划分、变换、运动场和滤波参数？')) : t(msg('ctu.help', '如何采集 HEVC 语法和 SAO 参数？'));
   help.querySelector('pre')!.textContent = `bash scripts/${frame.codec}-inspect/build.sh\npython3 scripts/${frame.codec}-inspect/export.py VIDEO ` +
@@ -105,7 +151,31 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   close.onclick = stop;
   signal.addEventListener('abort', stop, { once: true });
   document.addEventListener('keydown', escape, { signal });
-  document.querySelector('.comparison')!.append(sidebar);
+  const parent = document.querySelector<HTMLElement>('.comparison')!;
+  parent.append(sidebar);
+  const grip = document.createElement('div');
+  grip.className = 'ctu-resize';
+  grip.tabIndex = 0;
+  grip.setAttribute('role','separator');
+  grip.setAttribute('aria-orientation','vertical');
+  grip.setAttribute('aria-label', t(msg('analysis.resizeDetails','调整块信息宽度')));
+  sidebar.querySelector('header')!.prepend(grip);
+  function resize(width: number) {
+    const px = Math.round(Math.max(240, Math.min(parent.clientWidth * 0.55, width)));
+    parent.style.setProperty('--block-width', px + 'px');
+    grip.setAttribute('aria-valuenow',String(px));
+  }
+  grip.onpointerdown = e => { if (!e.button) grip.setPointerCapture(e.pointerId); };
+  grip.onpointermove = e => {
+    if (grip.hasPointerCapture(e.pointerId)) resize(parent.getBoundingClientRect().right - e.clientX);
+  };
+  grip.ondblclick = () => parent.style.removeProperty('--block-width');
+  grip.onkeydown = e => {
+    if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    resize(sidebar.offsetWidth + (e.key === 'ArrowLeft' ? 16 : -16));
+  };
 
   const categories = ['General', 'Size', 'PU', 'TU', 'MV', 'SAO', 'ALF'] as const;
   type Category = typeof categories[number];
@@ -113,7 +183,9 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   function group(category: Category, values: object, title = '') {
     const rows = document.createElement('dl');
     for (const [key, value] of Object.entries(values)) {
-      if (!value || value === '0' || value === '0.00' || value === '—' || value === 'off' || value === 'OFF') continue;
+      if (value == null || value === false || value === '' || value === '—' || value === 'off' || value === 'OFF') continue;
+      if ((value === 0 || value === '0' || value === '0.00') && !['General','Size','MV'].includes(category)
+          && !/idx|index|mode|ref|selector|selection|qp|depth|filter|gpm/i.test(key)) continue;
       const term = document.createElement('dt'), cell = document.createElement('dd');
       term.textContent = key;
       cell.textContent = String(value);
@@ -154,17 +226,31 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     for (const group of trace?.syntax ?? []) branch(group.title + (group.packet < 0 ? '' : ' · AU ' + group.packet), group.fields.join('\n'));
   }
 
+  const bucketSize = 128;
+  const columns = Math.ceil(frame.width / bucketSize);
+  const bucket = (x: number, y: number) => Math.floor(y / bucketSize) * columns + Math.floor(x / bucketSize);
+  const indices = new Map<number, number[]>();
+  frame.blocks.forEach((b,i) => {
+    const key = bucket(b.x,b.y);
+    if (!indices.has(key)) indices.set(key, []);
+    indices.get(key)!.push(i);
+  });
   function draw() {
-    const index = frame.blocks.findIndex(r => point.x >= r.x && point.y >= r.y && point.x < r.x+r.width && point.y < r.y+r.height);
+    const index = indices.get(bucket(point.x,point.y))?.find(i => {
+      const r = frame.blocks[i];
+      return point.x >= r.x && point.y >= r.y && point.x < r.x+r.width && point.y < r.y+r.height;
+    }) ?? -1;
     const b = frame.blocks[index];
     if (!b) return;
     if (indexed !== trace) {
+      measured = '';
       indexed = trace;
       native.clear();
       if (trace?.schema === 'vvc-ctu-1') {
         for (const row of trace.blocks) native.set(row[1] * frame.width + row[0], row);
       }
     }
+    if (region.open && regionForm.checkValidity()) measure();
     if (!form.contains(document.activeElement)) {
       xInput.value = String(Math.floor(point.x));
       yInput.value = String(Math.floor(point.y));
@@ -189,7 +275,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
       lastIndex = index;
       select(b);
     }
-    const ctu = size ? ctuAt(frame, size, point.x, point.y, native) : null;
+    const ctu = size ? ctuAt(frame, size, point.x, point.y, native, indices.get(bucket(point.x,point.y))) : null;
     view = focus && ctu ? { x: ctu.col * ctu.size, y: ctu.row * ctu.size, width: ctu.size, height: ctu.size }
       : { x: 0, y: 0, width: frame.width, height: frame.height };
     const scale = Math.min(720 / view.width, 540 / view.height);
@@ -201,7 +287,8 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     zoom.textContent = focus ? '−' : '+';
     layer.disabled = !trace;
     ctx.lineWidth = 1 / scale;
-    for (const block of frame.blocks) {
+    const visible = focus && ctu ? indices.get(bucket(point.x,point.y))?.map(i => frame.blocks[i]) : frame.blocks;
+    for (const block of visible ?? []) {
       if (block.x < view.x || block.y < view.y || block.x >= view.x + view.width || block.y >= view.y + view.height) continue;
       ctx.globalAlpha = .5;
       ctx.fillStyle = predictionColors[predictionType(block, inter, native.get(block.y*frame.width+block.x))];
@@ -265,7 +352,9 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
         ctx.strokeStyle = '#ff9940';
         ctx.strokeRect(motion.x, motion.y, 4, 4);
         for (const [i, mv] of [motion.l0, motion.l1].entries()) if (mv) {
-          group('MV', { POC: mv.poc, MV: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
+          group('MV', { POC: mv.poc,
+            '↗ 4×4': '(' + (motion.x + mv.dx) + ', ' + (motion.y + mv.dy) + ')',
+            MV: '(' + mv.dx + ', ' + mv.dy + ') px' }, location + ' · L' + i + '[' + mv.index + ']');
           arrow(mv.dx, mv.dy, i ? '#0066ff' : '#ff0000', b);
         }
       }
@@ -359,7 +448,7 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
     ctx.stroke();
     status.replaceChildren();
     save.onclick = () => {
-      const data = { picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, vvc: detail, y, chroma, inter: record, sets, nalus: frame.nalus, trace };
+      const data = { schema: 'voidplayer-inspection-1', picture: frame.picture, sourcePtsUs: frame.sourcePtsUs, ctu, block: b, vvc: detail, y, chroma, inter: record, sets, nalus: frame.nalus, trace };
       const link = document.createElement('a');
       link.download = 'AU-' + frame.picture.au + '.json';
       link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
@@ -395,7 +484,20 @@ export function inspectCtu(frame: ReadonlyAnalysisResult, name: string, features
   };
   syntax();
   draw();
-  return { sidebar, close: stop,
+  const waiting = document.createElement('p');
+  waiting.hidden = true;
+  sidebar.append(waiting);
+  return { sidebar, close: stop, position: () => ({ ...point }),
+    region: () => region.open ? coordinates.map(c => c.value) : null,
+    restoreRegion(values: string[]) {
+      coordinates.forEach((field,i) => { field.value = values[i]; });
+      region.open = true;
+    },
+    pending(active: boolean, message: string) {
+      sidebar.querySelector('section')!.hidden = active;
+      waiting.hidden = !active;
+      if (active && waiting.textContent !== message) waiting.textContent = message;
+    },
     loadingTrace() { progress.textContent = t(msg('ctu.vvLoading', 'VVdeC 正在分析当前帧…')); },
     setTrace(value?: SaoTrace) {
       if (trace || !sidebar.isConnected) return;

@@ -8,12 +8,14 @@ const digest = (key: string) => createHash('sha256').update(key).digest('hex');
 const memoryLimit = 32 * 1024 * 1024;
 const diskLimit = 256 * 1024 * 1024;
 
-export class VvcService {
+class Lane {
   private directory: string;
   private binary: string;
-  private memory = new Map<string, Buffer>();
-  private bytes = 0;
-  private diskBytes?: number;
+  private plans = new Map<string, number[]>();
+  active = 0;
+  owner = '';
+  used = 0;
+  private store: Store;
   private queue = Promise.resolve();
   private waiting = 0;
   private timer?: NodeJS.Timeout;
@@ -21,19 +23,20 @@ export class VvcService {
   private closed = false;
   private session?: { key: string; cursor: number; controller: AbortController; frames: ReturnType<typeof nativePictures> };
 
-  constructor(directory: string, binary = process.env.VOIDPLAYER_VVDEC || '.run/vvdec-server/inspect') {
+  constructor(store: Store, directory: string, binary = process.env.VOIDPLAYER_VVDEC || '.run/vvdec-server/inspect') {
+    this.store = store;
     this.directory = path.join(directory, 'vvc-trace');
     this.binary = path.resolve(binary);
   }
 
   private remember(key: string, data: Buffer) {
-    while (this.memory.size && this.bytes + data.length > memoryLimit) {
-      const oldest = this.memory.keys().next().value!;
-      this.bytes -= this.memory.get(oldest)!.length;
-      this.memory.delete(oldest);
+    while (this.store.memory.size && this.store.bytes + data.length > memoryLimit) {
+      const oldest = this.store.memory.keys().next().value!;
+      this.store.bytes -= this.store.memory.get(oldest)!.length;
+      this.store.memory.delete(oldest);
     }
-    this.bytes += data.length;
-    this.memory.set(key, data);
+    this.store.bytes += data.length;
+    this.store.memory.set(key, data);
   }
 
   private async restored(key: string) {
@@ -48,7 +51,7 @@ export class VvcService {
   }
 
   private async persist(key: string, data: Buffer) {
-    if (this.diskBytes === undefined || this.diskBytes + data.length > diskLimit) {
+    if (this.store.diskBytes === undefined || this.store.diskBytes + data.length > diskLimit) {
       await mkdir(this.directory, { recursive: true });
       const files = [];
       let size = 0;
@@ -66,13 +69,13 @@ export class VvcService {
           if (size < diskLimit * 0.75) break;
         }
       }
-      this.diskBytes = size;
+      this.store.diskBytes = size;
     }
     const tmp = path.join(this.directory, randomUUID());
     try {
       await writeFile(tmp, data, { flag: 'wx' });
       await rename(tmp, path.join(this.directory, key));
-      this.diskBytes += data.length;
+      this.store.diskBytes += data.length;
     } finally { await unlink(tmp).catch(() => {}); }
   }
 
@@ -90,10 +93,10 @@ export class VvcService {
     const key = digest(JSON.stringify([1, this.binary, binary.size, binary.mtimeMs, binary.ctimeMs,
       target.path, target.version, target.fingerprint, target.annex, target.start]));
     const id = digest(key + target.au);
-    const cached = this.memory.get(id);
+    const cached = this.store.memory.get(id);
     if (cached) {
-      this.memory.delete(id);
-      this.memory.set(id, cached);
+      this.store.memory.delete(id);
+      this.store.memory.set(id, cached);
       return { data: cached, source: 'memory' };
     }
     const stored = await this.restored(id).catch(() => undefined);
@@ -118,12 +121,16 @@ export class VvcService {
         const next = await session.frames.next();
         session.controller.signal.throwIfAborted();
         if (next.done) throw Error('Missing VVC frame');
-        const { au, result } = next.value;
+        const { au, result, upcoming } = next.value;
+        this.plans.set(digest(key + au), upcoming);
+        if (this.plans.size > 128) this.plans.delete(this.plans.keys().next().value!);
         session.cursor = au;
         const frameId = digest(key + au);
-        if (!this.memory.has(frameId)) {
+        if (!this.store.memory.has(frameId)) {
           this.remember(frameId, result);
-          await this.persist(frameId, result).catch(() => { this.diskBytes = undefined; });
+          this.store.writes = this.store.writes.then(() => this.persist(frameId, result))
+            .catch(() => { this.store.diskBytes = undefined; });
+          await this.store.writes;
         }
         if (au === target.au) return { data: result, source: 'native' };
       }
@@ -152,7 +159,13 @@ export class VvcService {
     } finally {
       if (!--this.waiting && !this.closed) {
         this.idle = setTimeout(() => this.reset(), 10000).unref();
-        if (success && !signal.aborted && this.session) this.prefetch(target, 4);
+        if (success && !signal.aborted && this.session) {
+          const plan = this.plans.get(digest(this.session.key + target.au)) ?? [];
+          const end = Math.min(target.au + 12, Math.max(target.au + 4, ...plan), target.start + 2048);
+          if (this.session.cursor >= target.au && this.session.cursor < end) {
+            this.prefetch({ ...target, au: this.session.cursor }, end - this.session.cursor);
+          }
+        }
       }
     }
   }
@@ -173,6 +186,42 @@ export class VvcService {
     clearTimeout(this.idle);
     this.reset();
     await this.queue;
-    this.memory.clear();
+    this.plans.clear();
+  }
+}
+
+interface Store {
+  memory: Map<string, Buffer>;
+  bytes: number;
+  diskBytes?: number;
+  writes: Promise<void>;
+}
+
+// Keep per-decoder ordering, but never serialize two independent sources behind one decoder.
+export class VvcService {
+  private lanes: Lane[];
+  private tick = 0;
+  private store: Store = { memory: new Map(), bytes: 0, writes: Promise.resolve() };
+  constructor(directory: string, binary?: string) {
+    this.lanes = Array.from({ length: 2 }, () => new Lane(this.store, directory, binary));
+  }
+
+  async request(target: VvcTarget, signal: AbortSignal) {
+    if (this.lanes.reduce((sum, lane) => sum + lane.active, 0) >= 8) {
+      throw new AnalysisFailure('resource-limit', 'VVdeC queue full');
+    }
+    const owner = JSON.stringify([target.path, target.version, target.annex, target.fingerprint]);
+    const lane = this.lanes.find(item => item.owner === owner)
+      ?? [...this.lanes].sort((a,b) => a.active - b.active || a.used - b.used)[0];
+    lane.owner = owner;
+    lane.used = ++this.tick;
+    lane.active++;
+    try { return await lane.request(target, signal); }
+    finally { lane.active--; }
+  }
+
+  async close() {
+    await Promise.all(this.lanes.map(lane => lane.close()));
+    this.store.memory.clear();
   }
 }

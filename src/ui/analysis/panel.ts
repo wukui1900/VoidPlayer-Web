@@ -374,7 +374,7 @@ export function installAnalysisPanel(session: ReviewSession, act: Action, hooks:
     slotColors: () => slotColors,
     pinned: () => inspection.state.pinned != null,
     visibleRows: () => ({ bitrate: prefs.showBitrate && loadMetrics.has('bitrate'), size: prefs.showSize, qp: prefs.showBitrate && loadMetrics.has('qp') }),
-    qpAt: (slot, time) => qpAt(slot, time),
+    frameQp: (slot, au) => session.queryBitstreamDiagrams(slot, au, 1)?.pictures.find(p => p.picture.au === au)?.qpMean ?? null,
     avoid: rangeEditorBounds,
     overviewVisible,
     lastModel: () => lastModel,

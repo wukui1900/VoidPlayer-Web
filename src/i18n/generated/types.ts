@@ -302,7 +302,6 @@ export interface Sources {
   "analysis.bucketFrames": "汇总帧数";
   "analysis.canvasLabel": "码流分析图：码率曲线与帧大小柱，方向键移动检查位置，回车定位，Escape 退出检查";
   "analysis.chooseCharts": "选择要显示的图表";
-  "analysis.codedFrame": "编码帧";
   "analysis.compareTracks": "对比轨道";
   "analysis.containerConfig": "容器配置";
   "analysis.containerConfigNumber": "配置 {number}";
@@ -310,6 +309,7 @@ export interface Sources {
   "analysis.containerNaluCount": "{count} 个";
   "analysis.containerNaluHint": "不计入逐帧 NALU 和帧大小";
   "analysis.containerOrigin": "来自容器头部";
+  "analysis.coverage": "已分析帧";
   "analysis.currentFrameNumbers": "当前上屏帧号";
   "analysis.currentFrameNumbersEmpty": "当前上屏帧号：尚未载入视频";
   "analysis.decodeBitrateWindowHint": "码率：按解码时间窗口统计压缩样本负载，不表示网络吞吐";
@@ -376,6 +376,7 @@ export interface Sources {
   "analysis.inferredLayerHint": "根据相邻锚帧间的局部参考关系推断。只引用过去画面的双列表 B 帧也可作锚帧。* 表示参考信息不完整。";
   "analysis.inferredLayerPartial": "推断层级（参考信息不完整）";
   "analysis.invalidRange": "请输入片源范围内的起止时间，结束时间须晚于起始时间";
+  "analysis.layerOpacity": "遮罩不透明度";
   "analysis.layoutMerged": "码流合并";
   "analysis.layoutRows": "码流分轨";
   "analysis.loadMetrics": "负载率指标";
@@ -398,7 +399,9 @@ export interface Sources {
   "analysis.noLocatablePeak": "轨道 {slot}：该区间没有可定位的峰值样本";
   "analysis.noSampleAtTime": "轨道 {slot} 在该时间无可定位样本";
   "analysis.noVideoYet": "尚未载入视频";
+  "analysis.originalView": "原图";
   "analysis.otherNaluTypes": "其他类型";
+  "analysis.outside": "区域超出编码画面";
   "analysis.panVisibleRange": "平移图表可见区间";
   "analysis.pauseTrack": "暂停分析轨道 {slot}";
   "analysis.peakSeekFailed": "轨道 {slot}：峰值样本定位失败";
@@ -441,11 +444,14 @@ export interface Sources {
   "analysis.rangeNavigator": "区间";
   "analysis.rangeStart": "起始时间";
   "analysis.referenceCanvas": "帧参考关系图，横轴为整片时间，总览显示帧类型分布，放大后显示参考金字塔和连线；方向键选择，回车查看";
-  "analysis.referenceLegend": "L0 实线 · L1 长虚线 · 点线指向视图外参考帧；活动参考列表不表示每个块都使用该参考帧";
+  "analysis.referenceLegend": "实线为选中帧参考的帧，虚线为引用选中帧的帧。颜色区分 L0 和 L1，活动列表不代表每个块都使用该参考帧。";
   "analysis.referenceMissing": "参考记录不可用";
   "analysis.referenceOverview": "整片帧类型分布 · 放大查看参考金字塔与 L0 / L1 连线";
   "analysis.referencePyramid": "帧参考金字塔";
   "analysis.referenceSection": "帧参考";
+  "analysis.refs": "参考列表";
+  "analysis.region": "区域统计 · ROI";
+  "analysis.resizeDetails": "调整块信息宽度";
   "analysis.resumeTrack": "继续分析轨道 {slot}";
   "analysis.retryTrack": "重新分析轨道 {slot}";
   "analysis.sampleRateLabel": "样本率";
@@ -454,6 +460,7 @@ export interface Sources {
   "analysis.stateError": "索引错";
   "analysis.statePending": "统计中";
   "analysis.stateUnsupported": "不可用";
+  "analysis.stats": "全片统计";
   "analysis.statusLabel": "当前上屏帧号（{axis}）：{summary}";
   "analysis.streamCancelled": "已取消";
   "analysis.streamDone": "{slot} 已完成 · {count} 帧";
@@ -1700,7 +1707,6 @@ export interface MessageParameters {
   "analysis.bucketFrames": {  };
   "analysis.canvasLabel": {  };
   "analysis.chooseCharts": {  };
-  "analysis.codedFrame": {  };
   "analysis.compareTracks": {  };
   "analysis.containerConfig": {  };
   "analysis.containerConfigNumber": { "number": string | number };
@@ -1708,6 +1714,7 @@ export interface MessageParameters {
   "analysis.containerNaluCount": { "count": string | number };
   "analysis.containerNaluHint": {  };
   "analysis.containerOrigin": {  };
+  "analysis.coverage": {  };
   "analysis.currentFrameNumbers": {  };
   "analysis.currentFrameNumbersEmpty": {  };
   "analysis.decodeBitrateWindowHint": {  };
@@ -1774,6 +1781,7 @@ export interface MessageParameters {
   "analysis.inferredLayerHint": {  };
   "analysis.inferredLayerPartial": {  };
   "analysis.invalidRange": {  };
+  "analysis.layerOpacity": {  };
   "analysis.layoutMerged": {  };
   "analysis.layoutRows": {  };
   "analysis.loadMetrics": {  };
@@ -1796,7 +1804,9 @@ export interface MessageParameters {
   "analysis.noLocatablePeak": { "slot": string | number };
   "analysis.noSampleAtTime": { "slot": string | number };
   "analysis.noVideoYet": {  };
+  "analysis.originalView": {  };
   "analysis.otherNaluTypes": {  };
+  "analysis.outside": {  };
   "analysis.panVisibleRange": {  };
   "analysis.pauseTrack": { "slot": string | number };
   "analysis.peakSeekFailed": { "slot": string | number };
@@ -1844,6 +1854,9 @@ export interface MessageParameters {
   "analysis.referenceOverview": {  };
   "analysis.referencePyramid": {  };
   "analysis.referenceSection": {  };
+  "analysis.refs": {  };
+  "analysis.region": {  };
+  "analysis.resizeDetails": {  };
   "analysis.resumeTrack": { "slot": string | number };
   "analysis.retryTrack": { "slot": string | number };
   "analysis.sampleRateLabel": {  };
@@ -1852,6 +1865,7 @@ export interface MessageParameters {
   "analysis.stateError": {  };
   "analysis.statePending": {  };
   "analysis.stateUnsupported": {  };
+  "analysis.stats": {  };
   "analysis.statusLabel": { "axis": string | number; "summary": string | number };
   "analysis.streamCancelled": {  };
   "analysis.streamDone": { "count": string | number; "slot": string | number };

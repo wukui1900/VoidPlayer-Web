@@ -87,11 +87,6 @@ export function createAnalysisOverlay(
   };
   let visible = true;
   const draw = () => {
-    if (!visible) {
-      canvas.hidden = hover.hidden = true;
-      lastDraw = null;
-      return;
-    }
     if (
       !result ||
       !token?.picture ||
@@ -105,12 +100,18 @@ export function createAnalysisOverlay(
     // Cached results may arrive before the initial geometry observation.
     // Retain the verified picture so that observation can draw it directly.
     if (!geometry) { canvas.hidden = true; hover.hidden = true; return; }
+    if (!visible) {
+      canvas.hidden = hover.hidden = true;
+      lastDraw = null;
+      if (selected?.picture === pictureId(result.picture)) setHoveredBlock(selected.block);
+      return;
+    }
     const g = geometry,
       rect = presentationRect(g);
     const signature = JSON.stringify([g, token.geometry, !!predictions?.interFrame, predictions?.mvL0, predictions?.mvL1]);
     const temporal = fill === 'quality' || (filter?.picture === result && filter.dimension === 'quality')
       ? session.bitstreamQualityTemporal(slot, result.picture) : null;
-    const activePredictions = fill === 'modes' ? predictions : null;
+    const activePredictions = predictions;
     const hasIntraLayer = !!activePredictions?.intraFrame && (activePredictions.plane === 'CbCr' || activePredictions.intraDirections);
     const hasInterLayer = !!activePredictions?.interFrame;
     const predSig = `${hasIntraLayer ? `${activePredictions!.plane}:${activePredictions!.intraDirections}:${activePredictions!.intraFrame!.yRecords.length}:${activePredictions!.intraFrame!.chromaRecords.length}` : ''}|${hasInterLayer ? `${activePredictions!.mvL0}:${activePredictions!.mvL1}:${activePredictions!.interFrame!.allRecords().length}` : ''}`;
@@ -229,7 +230,7 @@ export function createAnalysisOverlay(
       drawPredictionInterLayer(ctx, activePredictions!.interFrame!, activePredictions!, token, g, rect);
     }
     const grid = !!size && ctuGrid && (layer?.grid ?? true);
-    const plane = fill === 'qp' ? 0 : layer?.plane ?? 0;
+    const plane = fill === 'qp' || (fill === 'none' && !boundaries && !ctuGrid && activePredictions) ? 0 : layer?.plane ?? 0;
     if (size && (grid || plane)) {
       const current = token;
       drawCtuGrid(ctx, result.width, result.height, { size, plane, grid, trace: layer?.trace, translationOnly: true },
@@ -287,7 +288,7 @@ export function createAnalysisOverlay(
     canvas.dataset.drawMs = metrics.drawTimesMs.at(-1)!.toFixed(1);
   };
   function findBlock(x: number, y: number) {
-    if (canvas.hidden || !result || !token || !geometry || x < 0 || y < 0 || x >= geometry.width || y >= geometry.height) return null;
+    if ((visible && canvas.hidden) || !result || !token || !geometry || x < 0 || y < 0 || x >= geometry.width || y >= geometry.height) return null;
     const rect = presentationRect(geometry);
     if (x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return null;
     const p = viewportToCoded(x, y, token, geometry);
@@ -315,7 +316,8 @@ export function createAnalysisOverlay(
     return geometry ? { x: geometry.width / 2 + geometry.offsetX, y: geometry.height / 2 + geometry.offsetY } : null;
   }
   function setHoveredBlock(block: Pick<AnalysisBlock, 'x' | 'y' | 'width' | 'height'> | null) {
-    if (!block || !boundaries || canvas.hidden || !token || !geometry) { hover.hidden = true; return; }
+    if (!visible && result && selected?.picture === pictureId(result.picture)) block = selected.block;
+    if (!block || (visible && (!boundaries || canvas.hidden)) || !token || !geometry) { hover.hidden = true; return; }
     const rect = presentationRect(geometry);
     const a = codedToViewport(block.x, block.y, token, geometry);
     const b = codedToViewport(block.x + block.width, block.y + block.height, token, geometry);
@@ -415,7 +417,7 @@ export function createAnalysisOverlay(
       draw();
     },
     timing: () => canvas.hidden ? undefined : { renderer: canvas.dataset.renderer, ms: canvas.dataset.drawMs },
-    ready: () => !canvas.hidden,
+    ready: () => visible ? !canvas.hidden : !!result && !!geometry && !!token,
     hit: (x: number, y: number) => findBlock(x, y)?.block ?? null,
     hitWithDisplacement(x: number, y: number) {
       const center = imageCenter(), hit = center && findBlock(x, y);

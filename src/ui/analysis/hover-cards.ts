@@ -25,7 +25,7 @@ export interface AnalysisHoverCardsDeps {
   slotColors: () => Map<Slot, string>;
   pinned: () => boolean;
   visibleRows: () => { bitrate: boolean; size: boolean; qp: boolean };
-  qpAt: (slot: Slot, time: number) => number | null;
+  frameQp: (slot: Slot, au: number) => number | null;
   avoid: () => DOMRect | undefined;
   overviewVisible: () => boolean;
   lastModel: () => CanvasModel | null;
@@ -49,7 +49,7 @@ export interface AnalysisHoverCardsDeps {
 
 export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
   const {
-    signal, section, charts, canvas, slotColors, pinned, visibleRows, qpAt, avoid,
+    signal, section, charts, canvas, slotColors, pinned, visibleRows, frameQp, avoid,
     overviewVisible, lastModel, naluGroup, deepFor, deepPanels, deepPanelCount, diagrams,
     tracks, viewRange, sharedHover, sharedPointerY, hoverUs, activeInspection,
     lastClientX, fracToPx, trackHover, clearSharedHover,
@@ -59,40 +59,49 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
   // 层本身透明于输入，只有卡片接收指针。
   const card = installAnalysisCard(canvas, {
     signal, colors: slotColors, pinned, visibleRows,
-    qpValue: (slot, time) => qpAt(slot, time), avoid,
+    qpValue: frameQp, avoid,
     panelBounds: () => section.getBoundingClientRect(),
   });
   const cardEl = card.element;
   cardEl.classList.add('analysis-linked-card');
-  const frameNumbers = new Map<Slot, { key: string; text: string; pending: boolean; complete: boolean; ready: Promise<void> }>();
+  // Share exact index lookups between overview, NAL, quality and reference cards.
+  const frameNumbers = new Map<string, Promise<AnalysisRank | { reason: string }>>();
+  function lookup(slot: Slot, timeUs: number, axis: AnalysisAxis) {
+    const track = tracks().find(entry => entry.slot === slot);
+    if (!track) return;
+    const key = JSON.stringify([slot, track.mediaId, track.sourceGen, track.offsetUs, axis, timeUs]);
+    let request = frameNumbers.get(key);
+    if (!request) {
+      request = deps.rankFrame(slot,timeUs,axis).catch(() => ({ reason:'unavailable' }));
+      if (frameNumbers.size >= 32) frameNumbers.delete(frameNumbers.keys().next().value!);
+      frameNumbers.set(key,request);
+      void request.then(result => {
+        if ((!('rank' in result) || !result.complete) && frameNumbers.get(key) === request) frameNumbers.delete(key);
+      });
+    }
+    return request;
+  }
+  function fillDisplay(root: HTMLElement, owner?: Slot) {
+    for (const cell of root.querySelectorAll<HTMLElement>('[data-display-pts]')) {
+      const slot = owner ?? cell.dataset.slot as Slot;
+      const pts = cell.dataset.displayPts, au = cell.dataset.streamAu;
+      void lookup(slot,Number(pts),'pts')?.then(result => {
+        if (signal.aborted || !cell.isConnected || cell.dataset.displayPts !== pts || cell.dataset.streamAu !== au ||
+            !('rank' in result) || result.ordinal !== Number(au)) return;
+        const prefix = cell.tagName === 'TH' ? 'Display ' : '';
+        cell.textContent = prefix + (result.complete ? '#' : '~#') + result.rank;
+      });
+    }
+  }
   function showTrackTime(element: HTMLElement, slot: Slot, timeUs: number | undefined, axis: AnalysisAxis) {
     element.dataset.hitTime = timeUs === undefined ? '' : String(timeUs);
     if (timeUs === undefined) { element.textContent = '—'; return; }
-    const track = tracks().find(entry => entry.slot === slot);
-    if (!track) { element.textContent = '—'; return; }
-    const key = `${track.mediaId}:${track.sourceGen}:${track.offsetUs}:${axis}:${timeUs}`;
-    let cached = frameNumbers.get(slot);
-    if (cached?.key !== key || (!cached.pending && !cached.complete)) {
-      cached = { key, text: '—', pending: true, complete: false, ready: Promise.resolve() };
-      frameNumbers.set(slot, cached);
-      const entry = cached;
-      entry.ready = deps.rankFrame(slot, timeUs, axis).then(result => {
-        // A number belongs to an exact indexed frame, never an estimated time/fps product.
-        if ('rank' in result && result.ordinal !== null) {
-          entry.text = `${result.complete ? '' : '~'}${axis === 'pts' ? result.rank : result.ordinal}`;
-          entry.complete = result.complete;
-        }
-      }).catch(() => { /* Missing index evidence keeps the explicit unknown number. */ }).finally(() => { entry.pending = false; });
-    }
-    const entry = cached;
-    const update = () => { element.textContent = `${formatAxis(timeUs)} #${entry.text} ${axis.toUpperCase()}`; };
-    update();
-    void entry.ready.then(() => {
-      if (signal.aborted || !element.isConnected || frameNumbers.get(slot) !== entry) return;
-      const before = element.textContent;
-      update();
-      if (element.textContent !== before && !holdingCard())
-        card.position(pointerX ?? canvas.getBoundingClientRect().left + fracToPx(timeUs));
+    element.textContent = formatAxis(timeUs) + ' · ' + axis.toUpperCase();
+    void lookup(slot,timeUs,axis)?.then(result => {
+      if (signal.aborted || !element.isConnected || !('rank' in result) || result.ordinal === null) return;
+      const index = axis === 'pts' ? result.rank : result.ordinal;
+      element.textContent = formatAxis(timeUs) + ' #' + (result.complete ? '' : '~') + index + ' ' + axis.toUpperCase();
+      if (!holdingCard()) card.position(pointerX ?? canvas.getBoundingClientRect().left + fracToPx(timeUs));
     });
   }
   type CardGroup = 'overview' | `quality:${Slot}` | `nalu:${Slot}` | `references:${Slot}`;
@@ -118,7 +127,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
 
   const overviewCard = installAnalysisCard(canvas, {
     signal, colors: slotColors, pinned, visibleRows,
-    qpValue: (slot, time) => qpAt(slot, time), avoid,
+    qpValue: frameQp, avoid,
     panelBounds: () => cardGroupBounds('overview') ?? canvas.getBoundingClientRect(), beside: true,
   });
   overviewCard.element.classList.add('analysis-view-card'); overviewCard.element.dataset.diagram = 'overview';
@@ -242,7 +251,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
     const hover = sharedHover()!;
     const activeDiagrams = diagrams();
     cardEl.hidden = true;
-    if (overviewVisible()) { overviewCard.render(snapshot, null); overviewCard.element.dataset.hoverTime = String(hover.timeUs); }
+    if (overviewVisible()) { overviewCard.render(snapshot, null); fillDisplay(overviewCard.element); overviewCard.element.dataset.hoverTime = String(hover.timeUs); }
     for (const { mode, slot, host, panel } of detailPanels()) {
       const kind = mode === 'quality' ? 'quality' : mode === 'references' ? 'references' : 'nalu';
       const group: CardGroup = `${kind}:${slot}`;
@@ -254,6 +263,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
         individualCards.set(group, floating); watchCard(floating.element);
       }
       floating.element.replaceChildren(panel.details(trackHover(slot, hover, snapshot), { size: activeDiagrams.has('nalu-size'), types: activeDiagrams.has('nalu-types') }).element);
+      fillDisplay(floating.element, slot);
       floating.element.dataset.hoverTime = String(hover.timeUs);
     }
     positionIndividualCards(x);
@@ -321,6 +331,7 @@ export function installAnalysisHoverCards(deps: AnalysisHoverCardsDeps) {
         showTrackTime(time, track.slot, hitTimeUs, snapshot.axis);
       }
       cardEl.append(row);
+      fillDisplay(row,track.slot);
     }
     cardEl.style.setProperty('--combined-card-width', `${widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * 14 + 24}px`);
     cardEl.dataset.hoverTime = String(hover.timeUs);

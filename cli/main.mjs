@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { predictionColors, qpColors, bitBands, bitBandColors, regionStats } from '../shared/analysis/bitstream/visualization.ts';
 import { parseArgs } from 'node:util';
 import { basename, join } from 'node:path';
 import { mkdirSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
@@ -9,11 +10,11 @@ import { scan } from './source.mjs';
 import { withLibrary } from './library.mjs';
 import { gops, picture, summary, anomalies, intersects, motionAt } from './products.mjs';
 
-const commands = 'probe summary frames gop quality bits refs headers ctu blocks inspect motion tools anomalies export render compare query capabilities'.split(' ');
+const commands = 'reference-crops probe summary frames gop quality bits refs headers roi ctu blocks inspect motion tools anomalies export render compare query capabilities'.split(' ');
 const usage = `voidanalyze <command> <file> [second-file]
 ${commands.join(' ')}
 --frame N[:M] --poc N[:M] --au N[:M] --type I|P|B --roi x,y,w,h
---x N --y N (inspect) --fields a,b --limit N --format json|jsonl|csv --json
+--x N --y N (inspect or reference-crops --frame N --output NEW_DIRECTORY) --fields a,b --limit N --format json|jsonl|csv --json
 --preset quick|agent|deep --output NEW_DIRECTORY (export)
 --layers original,prediction,partition,qp,mv,bits --scale 1..8 (render)
 query DIRECTORY --table frames|ctus|blocks|headers|references --where "qpMean >= 35" --sort bytes:desc --limit 10
@@ -59,7 +60,7 @@ function render(path,dir,pic,o,roi) {
   const scale = integer(o.scale ?? '1');
   check(scale >= 1 && scale <= 8 && layers.every(k => ['original','prediction','partition','qp','mv','bits'].includes(k)), 'Invalid render options');
   const script = fileURLToPath(new URL('./render.py',import.meta.url));
-  const result = spawnSync('python3',[script,path,dir],{ input:JSON.stringify({ row:pic.row,blocks:pic.blocks,roi,layers,scale }),
+  const result = spawnSync('python3',[script,path,dir],{ input:JSON.stringify({ row:pic.row,name:pic.name,blocks:pic.blocks,roi,layers,scale,predictionColors,qpColors,bitBands,bitBandColors }),
     stdio:['pipe','inherit','inherit'] });
   check(!result.error && result.status === 0,'Rendering failed. Check ffmpeg and Pillow');
 }
@@ -71,7 +72,7 @@ async function main() {
   if (!cmd || o.help) return console.log(usage);
   check(commands.includes(cmd),'Unknown command '+cmd);
   if (cmd === 'capabilities') return console.log(JSON.stringify({ schema:1,commands,formats:['json','jsonl','csv'],
-    nativeRequiredFor:['vvc-ctu','motion','tools'],codecs:['h264','hevc','vvc'],renderRequires:['ffmpeg','python3','Pillow'] }));
+    nativeRequiredFor:['ctu','motion','tools','reference-crops'],codecs:['h264','hevc','vvc'],renderRequires:['ffmpeg','python3','Pillow'] }));
   if (o.server || o['media-id']) {
     check(o.server && o['media-id'] && !path && !['compare','query'].includes(cmd),'Expected --server URL --media-id ID without a file');
     return withLibrary(o.server,o['media-id'],(file,version) => execute(cmd,file,null,o,version));
@@ -84,8 +85,9 @@ async function execute(cmd,path,second,o,version) {
   const fr = range(o.frame), au = range(o.au), poc = range(o.poc,true);
   const roi = o.roi?.split(',').map(integer);
   check(!roi || (roi.length === 4 && roi.every(v => v >= 0) && roi[2]*roi[3] > 0 &&
-    ['render','blocks','motion','ctu'].includes(cmd)),'ROI requires x,y,w,h and render/blocks/motion/ctu');
-  const point = cmd === 'inspect' && [integer(o.x),integer(o.y),1,1];
+    ['render','blocks','motion','ctu','roi'].includes(cmd)),'ROI requires x,y,w,h and render/blocks/motion/ctu/roi');
+  if (cmd === 'roi') check(roi,'Specify --roi x,y,w,h');
+  const point = ['inspect','reference-crops'].includes(cmd) && [integer(o.x),integer(o.y),1,1];
   const preset = o.preset ?? 'agent';
   check(['quick','agent','deep'].includes(preset) && (!o.preset || cmd === 'export'),'Invalid export preset');
   const deep = !o.basic && preset !== 'quick' && !['probe','headers','refs','quality','bits'].includes(cmd);
@@ -95,10 +97,55 @@ async function execute(cmd,path,second,o,version) {
   check(limit > 0,'Invalid limit');
   const out = writer(format,o.fields?.split(','),limit);
   const exporting = cmd === 'export', dir = o.output;
-  check(!!dir === (exporting || cmd === 'render'),'Specify --output NEW_DIRECTORY only for render/export');
+  check(!!dir === (exporting || cmd === 'render' || cmd === 'reference-crops'),'Specify --output NEW_DIRECTORY only for render, reference-crops or export');
   if (cmd === 'query') return query(path,o,r => inside(r.frame,fr) && inside(r.au,au) && inside(r.poc,poc) &&
     (!o.type || r.type === o.type),out,limit);
   check(!o.table && !o.where && !o.sort,'Use query with --table, --where or --sort');
+  if (cmd === 'reference-crops') {
+    check(fr[0] === fr[1] && deep,'reference-crops requires --frame N and native VVC');
+    const scale = integer(o.scale ?? '2');
+    check(scale >= 1 && scale <= 8,'Invalid scale');
+    let selection;
+    await scan(path,(f,p,t,i) => {
+      if (i !== fr[0]) return;
+      check(t && f.references?.state === 'ready','Missing VVC references');
+      const pic = picture(f,p,t,i);
+      const block = pic.blocks.find(b => intersects(b,point));
+      check(block,'Coordinate outside coded picture');
+      const motion = motionAt(block,...point);
+      check(motion && (motion.l0 || motion.l1),'Selected position has no reference vector');
+      selection = { row:pic.row,edges:f.references.edges,block,motion };
+    },{ endFrame:fr[0] });
+    check(selection,'No matching frame');
+    const { row,edges,block,motion } = selection;
+    const frames = new Map(), wanted = new Set(edges.map(e => e.au));
+    await scan(path,(f,p,t,i) => {
+      if (wanted.delete(p.au)) frames.set(p.au,{ frame:i,poc:f.references?.poc,width:f.width,height:f.height });
+      return !wanted.size;
+    },{ deep:false });
+    const crops = [{ name:'current',frame:row.frame,au:row.au,poc:row.poc,x:block.x,y:block.y }];
+    for (const list of [0,1]) {
+      const v = motion['l'+list];
+      if (!v) continue;
+      const matches = edges.filter(e => e.list === list && frames.get(e.au)?.poc === v.refPoc);
+      check(matches.length === 1,'Ambiguous or missing reference AU for L'+list);
+      const au = matches[0].au, ref = frames.get(au);
+      check(ref.width === row.width && ref.height === row.height,'Reference dimensions differ');
+      crops.push({ name:'L'+list,frame:ref.frame,au,poc:v.refPoc,x:block.x+v.dxPx,y:block.y+v.dyPx });
+    }
+    mkdirSync(dir);
+    for (const crop of crops) {
+      const x = Math.max(0,Math.min(row.width-block.width,Math.round(crop.x)));
+      const y = Math.max(0,Math.min(row.height-block.height,Math.round(crop.y)));
+      const { name } = crop;
+      crop.roi = [x,y,block.width,block.height];
+      render(path,dir,{ row:{ ...row,frame:crop.frame },blocks:[],name },{ layers:'original',scale },crop.roi);
+    }
+    writeFileSync(join(dir,'references.json'),JSON.stringify({ point:point.slice(0,2),motion,crops },null,2),{ flag:'wx' });
+    crops.forEach(out.write);
+    out.finish();
+    return;
+  }
   if (cmd === 'render') check([fr,poc,au].some(([a,b]) => a === b),'Select one --frame, --au or --poc');
   if (dir) mkdirSync(dir);
   const save = (name,obj) => writeFileSync(join(dir,name+'.json'),JSON.stringify(obj,null,2)+'\n',{ flag:'wx' });
@@ -141,6 +188,10 @@ async function execute(cmd,path,second,o,version) {
       else if (cmd === 'refs') out.write(refs);
       else if (cmd === 'quality') out.write({ ...id,quality:f.quality });
       else if (cmd === 'bits') out.write({ ...id,bytes:p.size,estimatedBits:row.estimatedBits,bitArea:row.bitArea,area:row.area });
+      else if (cmd === 'roi') {
+        check(roi[0]+roi[2] <= row.width && roi[1]+roi[3] <= row.height,'ROI outside picture');
+        out.write({ ...id,...regionStats(blocks,...roi) });
+      }
       else if (cmd === 'ctu') {
         for (const c of ctus) if (intersects(c,roi)) out.write({ ...id,...c });
       } else if (point) {

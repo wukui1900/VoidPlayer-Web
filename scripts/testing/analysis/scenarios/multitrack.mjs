@@ -94,7 +94,7 @@ const { page, artifact, call, stable, library } = context;
         const trackTime=+(await page.locator(`.bitstream-diagrams[data-slot="${slot}"][data-diagram="references"] canvas`).getAttribute('data-hover-time'));
         assert.equal(hitTime,trackTime,'heading time follows the track match, not the pointer');
         assert.equal(await owned.locator('.analysis-card-section').count(),3);
-        assert.match(await owned.locator('[data-diagram="nalu-size"] .analysis-card-frame').innerText(),new RegExp('#'+(ownAus.find(c=>c.slot===slot).au+1)+'(?:\\D|$)'));
+        assert.match(await owned.locator('[data-diagram="nalu-size"] .analysis-card-frame').first().innerText(),new RegExp('Stream #'+ownAus.find(c=>c.slot===slot).au+'(?:\\D|$)'));
         assert.equal(await owned.locator('thead').count(),0,'one row heading identifies all scalar sections');
       }
 

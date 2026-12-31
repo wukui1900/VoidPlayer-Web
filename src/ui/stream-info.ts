@@ -1,3 +1,5 @@
+import { naluName } from '../../shared/analysis/bitstream/diagrams.ts';
+import { regionStats } from '../../shared/analysis/bitstream/visualization.ts';
 import type { ReviewSession } from '../session.ts';
 import type { Slot } from '../../shared/review/model.ts';
 import type { ReadonlyAnalysisResult } from '../../shared/analysis/bitstream/contract.ts';
@@ -13,17 +15,18 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
   properties.before(nav, panel);
   let tab = 0, previous: ReadonlyAnalysisResult | null = null, signature = '';
   const labels = () => [t(msg('stream.info','码流信息')), t(msg('stream.picture','图像信息')),
-    t(msg('stream.headers','头信息')), 'DPB', t(msg('stream.legend','图例'))];
+    t(msg('stream.headers','头信息')), t(msg('analysis.refs','参考列表')), t(msg('stream.legend','图例')), t(msg('analysis.stats','全片统计'))];
   const buttons = labels().map((_, index) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.onclick = () => { tab = index; panel.scrollTop = 0; refresh(); };
+    button.onclick = () => { signature = ''; tab = index; panel.scrollTop = 0; refresh(); };
     nav.append(button);
     return button;
   });
   signal.addEventListener('abort', () => { properties.hidden = false; nav.remove(); panel.remove(); });
-  function render(slot: Slot, frame: ReadonlyAnalysisResult | null, available: boolean, busy: boolean) {
-    const titles = labels(), key = [slot,tab,available,busy,titles[0]].join('/');
+  function render(slot: Slot, frame: ReadonlyAnalysisResult | null, available: boolean, busy: boolean, sourceId?: string) {
+    const progress = tab === 5 ? session.getBitstreamAnalysisState(slot).stream : null;
+    const titles = labels(), key = [slot,sourceId,tab,available,busy,titles[0],progress?.pictures,progress?.totalPictures].join('/');
     if (key === signature && (tab === 0 || tab === 4 || previous === frame)) return;
     previous = frame;
     signature = key;
@@ -49,8 +52,38 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
         dt.prepend(dot);
       }
       line.append(dt,dd); dl.append(line);
+      return dd;
     }
     section(titles[tab]);
+    if (tab === 5 && available) {
+      const chart = session.queryBitstreamChart(slot);
+      if (!chart) return;
+      const types = { I:0,P:0,B:0 };
+      let bytes = 0, count = 0, qp = 0, known = 0, peak = 0;
+      for (const b of chart.buckets) {
+        for (const k of ['I','P','B'] as const) types[k] += b.frames[k];
+        count += b.pictures;
+        bytes += b.naluBytes.reduce((a,b) => a+b,0);
+        peak = Math.max(peak,b.maxPictureBytes);
+        qp += b.qpSum ?? 0;
+        known += b.qpCount ?? 0;
+      }
+      for (const p of chart.pictures) {
+        if (p.references?.state === 'ready') types[p.references.frameType]++;
+        const n = p.nalus.reduce((total,n) => total+n.size,0);
+        bytes += n;
+        count++;
+        peak = Math.max(peak,n);
+        if (p.qpMean != null) { qp += p.qpMean; known++; }
+      }
+      row(t(msg('analysis.coverage','已分析帧')),count + ' / ' + (progress?.totalPictures ?? '—'));
+      for (const [k,v] of Object.entries(types)) row(k,v);
+      row('NAL (B)',bytes);
+      row('max Σ NAL / AU (B)',peak);
+      row('QP (Σ / N)',known ? (qp/known).toFixed(2) : '—');
+      row('N (QP)',known);
+      return;
+    }
     if (tab === 4) {
       for (const k of Object.keys(predictionColors) as (keyof typeof predictionColors)[])
         row(predictionLabel(k), k === 'inter' ? t(msg('stream.unknown','方向未知')) : k.toUpperCase(), predictionColors[k]);
@@ -101,23 +134,39 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
         section((frame.codec === 'h264' ? 'MB' : 'CU') + ' · ' + frame.blocks.length);
         const counts = { intra:0, inter:0, skip:0 };
         for (const b of frame.blocks) counts[b.mode]++;
-        for (const k of Object.keys(counts) as (keyof typeof counts)[]) row(predictionLabel(k), counts[k]);
+        const stats = regionStats(frame.blocks,0,0,frame.width,frame.height);
+        for (const k of Object.keys(counts) as (keyof typeof counts)[]) {
+          row(predictionLabel(k), counts[k] + ' · ' + (100*(stats.modes[k] ?? 0)/stats.pixels).toFixed(1) + '%');
+        }
       }
     } else if (tab === 2) {
+      function branch(title: string, values: Record<string, unknown>) {
+        const details = document.createElement('details'), heading = document.createElement('summary');
+        heading.textContent = title;
+        details.append(heading);
+        details.ontoggle = () => {
+          if (!details.open || details.childElementCount > 1) return;
+          dl = document.createElement('dl');
+          for (const [k,v] of Object.entries(values)) {
+            if (v !== undefined) row(k,v && typeof v === 'object' ? JSON.stringify(v) : v);
+          }
+          details.append(dl);
+        };
+        panel.append(details);
+      }
       const config = frame.containerHeader;
       if (config) {
         section(config.box);
         row('B',config.byteLength);
         for (const set of config.parameterSets ?? []) {
-          for (const [k,v] of Object.entries(set)) row(k,v);
+          branch(set.kind + ' #' + set.id, { ...set });
         }
       }
       for (const [source, units] of [[config?.box,config?.nalus],['AU',frame.nalus]] as const) {
         units?.forEach((n,i) => {
-          section(source + ' · NAL #' + i);
-          row('type',n.type); row('offset (B)',n.offset); row('size (B)',n.size);
-          if (frame.codec !== 'h264') { row('TemporalId',n.temporalId); row('LayerId',n.layer); }
-          for (const [k,v] of Object.entries(n.slice ?? {})) row(k,v);
+          branch(source + ' #' + i + ' · ' + naluName(frame.codec,n.type) + ' · ' + n.size + ' B', {
+            type:n.type, 'offset (B)':n.offset, 'size (B)':n.size, TemporalId:n.temporalId, LayerId:n.layer, ...n.slice,
+          });
         });
       }
     } else {
@@ -128,7 +177,21 @@ export function installStreamInfo(session: ReviewSession, refresh: () => void, s
         if (refs?.state !== 'ready') continue;
         for (const edge of edges ?? []) {
           const ref = session.queryBitstreamDiagrams(slot,edge.au,1)?.pictures.find(p=>p.picture.au===edge.au);
-          row('AU '+edge.au, ref?.references ? ref.references.frameType+' · POC '+ref.references.poc : '—');
+          const cell = row('AU '+edge.au, ref?.references ? ref.references.frameType+' · POC '+ref.references.poc : '—');
+          if (!ref || busy) continue;
+          const jump = document.createElement('button');
+          jump.type = 'button';
+          jump.textContent = cell.textContent + ' ↗';
+          jump.onclick = async () => {
+            if (!cell.isConnected) return;
+            const chart = session.queryBitstreamChart(slot);
+            if (!chart || chart.sourceVersion !== ref.picture.sourceVersion) return;
+            jump.disabled = true;
+            try { await session.seek(Math.max(0,ref.sourcePtsUs - chart.firstPtsUs + chart.offsetUs)); }
+            catch { jump.textContent = t(msg('stream.retry','暂无数据，重试')); }
+            finally { jump.disabled = false; }
+          };
+          cell.replaceChildren(jump);
         }
       }
     }
