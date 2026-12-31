@@ -37,9 +37,9 @@ export function drawCtuGrid(ctx: CanvasRenderingContext2D, width: number, height
     ctx.beginPath();
     for (const [key, i] of preview.offsets) {
       const count = words[i+4], mode = words[i+3];
-      if (mode === 2 && count === 1) {
+      if ((mode === 2 || mode === 4) && count === 1) {
         if (words[i+5] !== plane-5) continue;
-      } else if (mode !== 3 || count !== 2 || words[i+5] !== 0 || words[i+8] !== 1) continue;
+      } else if ((mode !== 3 && mode !== 4) || count !== 2 || words[i+5] !== 0 || words[i+8] !== 1) continue;
       const cx = key % width + (words[i + 1] >> 8) / 2, cy = Math.floor(key / width) + (words[i + 1] & 255) / 2;
       const j = i + 5 + (count === 1 ? 0 : (plane - 5) * 3);
       vector(ctx, project, cx, cy, words[j+1], words[j+2], plane);
@@ -94,7 +94,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
   };
   ctx.lineWidth = 1.5;
   if (plane === 5 || plane === 6) ctx.beginPath();
-  for (const [x, y, w, h, , qt, pred, skip, , affine, gpm, ciip, dmvr, , path, tus, runs, , , mergeTool] of trace.blocks) {
+  for (const [x, y, w, h, , qt, pred, , , affine, gpm, ciip, dmvr, , path, tus, runs, , , mergeTool] of trace.blocks) {
     if (only !== undefined && Math.floor(y/trace.size)*cols + Math.floor(x/trace.size) !== only) continue;
     if (plane === 4) {
       for (const [tx, ty, tw, th, cbf] of tus) {
@@ -108,7 +108,7 @@ function drawVvc(ctx: CanvasRenderingContext2D, trace: Extract<SaoTrace, { schem
       ctx.strokeRect(...rect(x, y, w, h));
     } else if (plane === 5 || plane === 6) {
       const k = plane === 5 ? 1 : 5;
-      if (!runs.length || (translationOnly && !uniformTranslation(pred, skip, affine, gpm, ciip, dmvr, mergeTool ?? 0,
+      if (!runs.length || (translationOnly && !uniformTranslation(pred, affine, gpm, ciip, dmvr, mergeTool ?? 0,
         runs.length))) continue;
       // The inspector can show the sampled field. Raster runs may wrap rows.
       let cell = 0;

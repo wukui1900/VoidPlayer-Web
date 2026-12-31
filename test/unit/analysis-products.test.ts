@@ -681,7 +681,7 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   const pair = Int32Array.from([...ordinary.slice(0,start), -104,32,0,11,-1,3,0,15,2,-7,...ordinary.slice(start+20)]);
   const vectors = readVvcOverlay(projectVvcTrace(pair), frame);
   const cuStart = pair.indexOf(-102)+1;
-  for (const [offset, value] of [[7,1],[9,1],[10,0],[11,1],[12,1],[13,64],[13,128]]) {
+  for (const [offset, value] of [[9,1],[10,0],[11,1],[12,1],[13,64],[13,128]]) {
     const special = pair.slice();
     special[cuStart+offset] = value;
     assert.equal(projectVvcTrace(special)[10], 0);
@@ -739,18 +739,22 @@ test('VVC maps 4×4 motion runs and luma TU boundaries without rounding or confu
   assert.throws(() => unpackVvcTrace(words, hash + 1, frame));
   const lines: number[][] = [];
   const ctx = new Proxy({}, { get: (_, key) => key === 'lineTo' ? (...args: number[]) => lines.push(args) : () => {} });
-  for (const list of [0, 1]) {
-    const uni = pair.slice();
-    uni.set([-1,0,0,0], start + (list ? 2 : 6));
-    const single = readVvcOverlay(projectVvcTrace(uni), frame);
-    assert.equal(overlayMode(single, 0), 'uni');
-    assert.equal(single.words[10], 1);
-    const trace = unpackVvcTrace(uni.slice(1), hash, frame);
-    for (const layer of [{preview:single}, {trace}]) for (const plane of [5,6]) {
+  // Regular Merge and Skip share motion, but Skip keeps its transparent fill.
+  for (const skip of [false, true]) for (const list of [0, 1, 2]) {
+    const coded = pair.slice();
+    coded[cuStart+7] = Number(skip);
+    if (list !== 2) coded.set([-1,0,0,0], start + (list ? 2 : 6));
+    const picture = structuredClone(frame);
+    if (skip) picture.blocks[0].mode = 'skip';
+    const preview = readVvcOverlay(projectVvcTrace(coded), picture);
+    assert.equal(overlayMode(preview, 0), skip ? 'skip' : list === 2 ? 'bi' : 'uni');
+    assert.equal(preview.words[10], list === 2 ? 2 : 1);
+    const trace = unpackVvcTrace(coded.slice(1), hash, picture);
+    for (const layer of [{preview}, {trace}]) for (const plane of [5,6]) {
       lines.length = 0;
       drawCtuGrid(ctx as CanvasRenderingContext2D,32,32,
         { size:32, plane, grid:false, translationOnly:true, ...layer }, (x,y) => ({x,y}));
-      assert.equal(lines.length, plane === list+5 ? 3 : 0);
+      assert.equal(lines.length, list === 2 || plane === list+5 ? 3 : 0);
     }
   }
   const full = unpackVvcTrace(pair.slice(1), hash, frame);

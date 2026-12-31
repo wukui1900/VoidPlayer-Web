@@ -241,7 +241,7 @@ export function drawPredictionInterLayer(
   const right = Math.min(g.width, rect.x + rect.width) + 120, bottom = Math.min(g.height, rect.y + rect.height) + 120;
 
   for (const r of records) {
-    if (r.skip || r.model.startsWith('affine') || r.model === 'SbTMVP' || r.model === 'IBC' || r.gpmPartition !== null) continue;
+    if (r.model.startsWith('affine') || r.model === 'SbTMVP' || r.model === 'IBC' || r.gpmPartition !== null) continue;
     const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
     const origin = codedToViewport(cx, cy, token, g);
     const originNear = origin.x >= left && origin.x <= right && origin.y >= top && origin.y <= bottom;

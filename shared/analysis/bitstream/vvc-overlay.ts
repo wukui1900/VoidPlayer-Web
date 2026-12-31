@@ -12,9 +12,9 @@ export function overlayMode(overlay: VvcOverlay, key: number) {
 }
 
 // Only a uniform translational motion field can be anchored at the CU center.
-export function uniformTranslation(pred: number, skip: number, affine: number, gpm: number, ciip: number,
+export function uniformTranslation(pred: number, affine: number, gpm: number, ciip: number,
   dmvr: number, mergeTool: number, runs: number) {
-  return pred === 0 && !skip && !affine && gpm < 0 && !ciip && !dmvr && !mergeTool &&
+  return pred === 0 && !affine && gpm < 0 && !ciip && !dmvr && !mergeTool &&
     runs === 1;
 }
 
@@ -54,7 +54,7 @@ export function projectVvcTrace(input: Int32Array) {
       if (center >= 0 && (center -= input[i + 1]) < 0) bi = input[i + 2] >= 0 && input[i + 6] >= 0;
       i += 10;
     }
-    if (uniformTranslation(pred, skip, affine, gpm, ciip, dmvr, mergeTool, (i-first)/10)) {
+    if (uniformTranslation(pred, affine, gpm, ciip, dmvr, mergeTool, (i-first)/10)) {
       for (let list = 0; list < 2; list++) {
         const k = first + 2 + list * 4;
         if (input[k] < 0) continue;
